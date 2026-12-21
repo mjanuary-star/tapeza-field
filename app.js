@@ -1,6 +1,8 @@
 /* Tapeza Field 1.0 – field companion for Tapeza. Works offline; records stay on the phone until sent. */
 {
-const VERSION = "1.2.0";
+const VERSION = "1.6.1";
+document.addEventListener("DOMContentLoaded", () => { const v = document.getElementById("appver"); if (v) v.textContent = VERSION; });
+setTimeout(() => { const v = document.getElementById("appver"); if (v) v.textContent = VERSION; }, 0);
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
@@ -131,8 +133,20 @@ let baseName = LS.get("base", "Satellite"); if (!BASES[baseName]) baseName = "Sa
 BASES[baseName].addTo(map);
 L.control.zoom({position: "topleft"}).addTo(map);
 L.control.scale({imperial: false, position: "topleft"}).addTo(map);
-const lblZoom = () => map.getContainer().classList.toggle("nolbl", map.getZoom() < 15);
-map.on("zoomend", lblZoom); lblZoom();
+const lblZoom = () => { map.getContainer().classList.toggle("nolbl", map.getZoom() < 15); declutter(); };
+map.on("zoomend", lblZoom); map.on("moveend", () => declutter());
+// show a target's name only where it does not overlap a more important one (Priority 1 first)
+let TMK = [];
+function declutter() {
+  const shown = [];
+  TMK.forEach(({m, t}) => { const tt = m.getTooltip(), el = tt && tt.getElement(); if (!el) return;
+    const p = map.latLngToContainerPoint(m.getLatLng());
+    const free = !shown.some(q => Math.abs(q.x - p.x) < 46 && Math.abs(q.y - p.y) < 22);
+    el.style.visibility = free ? "visible" : "hidden"; if (free) shown.push(p); });
+}
+map.createPane("geo"); map.getPane("geo").style.zIndex = 350;
+const GEO = L.layerGroup().addTo(map);
+let geoTiles = null;
 const G = {struct: L.layerGroup().addTo(map), claim: L.layerGroup().addTo(map), extra: L.layerGroup().addTo(map), collars: L.layerGroup().addTo(map),
   targets: L.layerGroup().addTo(map), recs: L.layerGroup().addTo(map), me: L.layerGroup().addTo(map), line: L.layerGroup().addTo(map)};
 
@@ -144,6 +158,7 @@ const statusCol = s => (STATUS.find(x => x[0] === s) || STATUS[0])[2];
 
 function drawProject() {
   Object.values(G).forEach(g => g !== G.me && g.clearLayers());
+  drawGeology();
   const P = S.proj; if (!P) return;
   if (S.showStruct !== false) {
     const SC = {"satellite/radar": ["#9E9E9E", null, 2], "magnetic tilt": ["#7B1FA2", "6 4", 2], "LiDAR": ["#E8730C", null, 2]};
@@ -172,12 +187,16 @@ function drawProject() {
     L.circleMarker([c.lat, c.lon], {radius: 6, color: "#fff", weight: 2, fillColor: c.method && c.method !== "RC" ? "#1B7837" : "#1F3864", fillOpacity: 1})
       .on("click", () => showItem("c", c.id)).bindTooltip((c.pri ? `#${c.pri} ` : "") + c.id, {className: "lbl", direction: "left"}).addTo(G.collars);
   });
-  (P.targets || []).forEach(t => {
+  TMK = [];
+  const crowd = (P.targets || []).length > 10 && map.getZoom() < 18;
+  [...(P.targets || [])].sort((a, b) => (a.priority - b.priority) || (a.rank - b.rank)).reverse().forEach(t => {
     const st = statusOf(t.id);
-    L.circleMarker([t.lat, t.lon], {radius: 11, color: statusCol(st), weight: st === "Not visited" ? 2 : 5,
+    const mk = L.circleMarker([t.lat, t.lon], {radius: crowd ? 8 : 11, color: statusCol(st), weight: st === "Not visited" ? 2 : 5,
       fillColor: PCOL[t.priority] || "#F2D02B", fillOpacity: 0.85})
       .on("click", () => showItem("t", t.id)).bindTooltip(t.id, {permanent: true, className: "lbl perm", direction: "right", offset: [10, 0]}).addTo(G.targets);
+    TMK.unshift({m: mk, t});
   });
+  setTimeout(declutter, 0);
   drawRecords();
 }
 function drawRecords() {
@@ -191,7 +210,9 @@ function fitClaim() {
   if (pts.length) map.fitBounds(L.latLngBounds(pts).pad(0.25));
 }
 $("#b-claim").onclick = fitClaim;
-$("#b-layer").oncontextmenu = e => { e.preventDefault(); S.showStruct = S.showStruct === false; drawProject(); toast(S.showStruct === false ? "Structures hidden" : "Structures shown"); };
+const toggleStruct = () => { S.showStruct = S.showStruct === false; drawProject(); $("#b-lines").classList.toggle("off", S.showStruct === false); toast(S.showStruct === false ? "Structures hidden" : "Structures shown"); };
+$("#b-layer").oncontextmenu = e => { e.preventDefault(); toggleStruct(); };
+$("#b-lines").onclick = toggleStruct;
 $("#b-layer").onclick = () => {
   const ks = Object.keys(BASES), n = ks[(ks.indexOf(baseName) + 1) % ks.length];
   map.removeLayer(BASES[baseName]); BASES[n].addTo(map); baseName = n; LS.set("base", n); toast(`Base map: ${n}`);
@@ -284,8 +305,19 @@ $$("#nav button").forEach(b => b.onclick = () => show(b.dataset.v));
 
 // ------------------------------------------------------------------ sheet (dialogs)
 const sheet = $("#sheet"), sheetin = $("#sheetin");
-function openSheet(html) { sheetin.innerHTML = '<div class="grab"></div>' + html; sheet.classList.add("on"); sheetin.scrollTop = 0; }
-function closeSheet() { sheet.classList.remove("on"); avgRun = null; }
+function openSheet(html) {
+  sheetin.innerHTML = '<button class="x" id="sheetx" aria-label="Close">✕</button><div class="grab"></div>' + html;
+  if (!sheet.classList.contains("on")) { try { history.pushState({sheet: 1}, ""); } catch (e) {} }
+  sheet.classList.add("on"); sheetin.scrollTop = 0; $("#sheetx").onclick = () => closeSheet();
+}
+function closeSheet(fromBack) {
+  if (!sheet.classList.contains("on")) return;
+  sheet.classList.remove("on"); avgRun = null;
+  if (!fromBack && history.state && history.state.sheet) { try { history.back(); } catch (e) {} }
+}
+window.addEventListener("popstate", () => closeSheet(true));
+let sy0 = null; sheetin.addEventListener("touchstart", e => { sy0 = sheetin.scrollTop <= 0 ? e.touches[0].clientY : null; }, {passive: true});
+sheetin.addEventListener("touchend", e => { if (sy0 != null && e.changedTouches[0].clientY - sy0 > 90) closeSheet(); sy0 = null; }, {passive: true});
 sheet.addEventListener("click", e => { if (e.target === sheet) closeSheet(); });
 
 function kv(rows) { return '<div class="kv">' + rows.filter(r => r[1] !== "" && r[1] != null).map(([k, v]) => `<b>${esc(k)}</b><span>${esc(v)}</span>`).join("") + "</div>"; }
@@ -295,30 +327,37 @@ function showItem(k, id) {
   if (S.me) { const [m, b] = distBrg([S.me.lat, S.me.lon], [it.lat, it.lon]); here = `${fmtDist(m)} at ${Math.round(b)}° ${compass(b)} from you`; }
   if (k === "t") {
     const st = statusOf(id), recs = S.records.filter(r => r.target === id);
-    d = `<h2 style="margin:0 0 4px">Target ${esc(id)} <span class="tag" style="background:${PCOL[it.priority] || "#eee"};color:#fff;border:0">Priority ${esc(it.priority)}</span></h2>
+    const clean = v => String(v || "").replace(/\s*\([+-]?[\d.]+\)/g, "");
+    const pl = {1: "Check this first.", 2: "Check after the Priority 1 targets.", 3: "Lower priority: check if time allows."}[it.priority] || "";
+    const dep = String(it.deposit || "").replace(/^Not determined – satellite hint:\s*/i, "possibly ");
+    const top = Math.max(1, 100 - Math.round(+it.lpct || 0));
+    d = `<h2 style="margin:0 0 4px;padding-right:44px">Target ${esc(id)} <span class="tag" style="background:${PCOL[it.priority] || "#eee"};color:#fff;border:0">Priority ${esc(it.priority)}</span></h2>
       <div class="mute" style="margin-bottom:8px">${esc(here)}</div>
       ${it.conf || it.ready ? `<div style="margin:2px 0 8px">${it.conf ? `<span class="tag" style="background:${/High|Confirmed/.test(it.conf) ? "#2E7D32" : /Moderate/.test(it.conf) ? "#F9A825" : "#9E9E9E"};color:#fff;border:0">${esc(it.conf.split(" (")[0])} confidence</span> ` : ""}${it.ready ? `<span class="tag" style="border-color:${/^Ready to drill/.test(it.ready) ? "#2E7D32" : /^Ready after/.test(it.ready) ? "#F9A825" : "#C62828"}">${esc(it.ready)}</span>` : ""}</div>` : ""}
-      ${kv([["Status", st], ["Deposit", it.deposit], ["Main signal", it.signal], ["Why", it.reason], ["Host rock", it.host],
-            ["Structural trap", it.trap], ["Magnetics", [it.trough ? "on a magnetite-destruction trough" : "", it.euler ? `Euler depth ${Math.round(it.euler)} m` : "",
-              it.m3low ? `3D low from ${Math.round(it.m3low)} m` : "", it.m3high ? `3D high from ${Math.round(it.m3high)} m` : ""].filter(Boolean).join(" · ")],
-            ["Old workings", it.work && +it.work > 0 ? `${it.work} within 100 m (LiDAR)` : ""], ["Linked along structure to", it.support],
-            ["Minerals (hyperspectral)", it.hsi], ["Score class", it.ca ? `${it.ca} (C–A)` : ""],
-            ["Rule-based opinion", it.fz ? `Priority ${it.fz}${it.fzv && it.fzv !== "agrees" ? " – " + it.fzv.replace("rule-based opinion ", "") + " than the points" : " – agrees"}` : ""],
-            ["Learned model", it.lpct ? `${Math.round(+it.lpct)}th percentile` : ""], ["Raised by", it.lup], ["Lowered by", it.ldn],
-            ["Expected hit rate", it.hit ? `${Math.round(+it.hit * 100)}%` : ""],
-            ["Position", coordTxt(it.lat, it.lon)], ["UTM", it.x ? `${Math.round(it.x)} E, ${Math.round(it.y)} N` : ""]])}
-      ${it.ev ? `<h3>Evidence</h3><div style="font-size:14px">${esc(it.ev).split("; ").map(x => "• " + x).join("<br>")}</div>` : ""}
-      ${it.check ? `<h3>Best next check</h3><div style="font-size:14.5px">${esc(it.check)}</div>` : ""}
+      <div class="grid2" style="margin:4px 0 12px"><button class="btn pri" data-go>Go</button><button class="btn pri" data-rec="check">Record check</button>
+      <button class="btn" data-rec="sample">Sample</button><button class="btn" data-rec="measure">Strike / dip</button></div>
+      <div class="card" style="margin:0 0 10px;padding:12px;font-size:15px"><b>In short:</b> ${esc(pl)} ${dep ? "Could be " + esc(dep.replace(/^possibly /, "")) + ". " : ""}${it.check ? "Look for: " + esc(it.check.replace(/^field visit:\s*/i, "")) + "." : ""}</div>
+      ${kv([["Status", st], ["Host rock", it.host], ["Structural trap", it.trap],
+            ["Old workings", it.work && +it.work > 0 ? `${it.work} within 100 m (LiDAR)` : ""],
+            ["Minerals (hyperspectral)", it.hsi], ["Position", it.x ? `${Math.round(it.x)} E, ${Math.round(it.y)} N (UTM ${S.proj.zone}${S.proj.south ? "S" : "N"})` : coordTxt(it.lat, it.lon)]])}
       ${it.next ? `<h3>What to do there</h3><div style="font-size:14.5px">${esc(it.next)}</div>` : ""}
+      ${it.ev ? `<h3>Why it was picked</h3><div style="font-size:14px">${esc(it.ev).split("; ").map(x => "• " + x).join("<br>")}</div>` : ""}
       ${recs.length ? `<h3>Recorded here (${recs.length})</h3><div class="list">${recs.map(recRow).join("")}</div>` : ""}
-      <div class="grid2" style="margin-top:12px"><button class="btn pri" data-go>Go</button><button class="btn pri" data-rec="check">Record check</button>
-      <button class="btn" data-rec="sample">Sample</button><button class="btn" data-rec="measure">Strike / dip</button></div>`;
+      <details class="more"><summary>More detail (for geologists)</summary>
+      ${kv([["Deposit model", it.deposit], ["Main satellite signal", it.signal], ["Score made of", it.reason],
+            ["Magnetics", [it.trough ? "on a magnetite-destruction trough" : "", it.euler ? `magnetic source about ${Math.round(it.euler)} m deep (Euler)` : "",
+              it.m3low ? `3D model: low from ${Math.round(it.m3low)} m` : "", it.m3high ? `3D model: high from ${Math.round(it.m3high)} m` : ""].filter(Boolean).join(" · ")],
+            ["Linked along structure to", it.support], ["Score class", it.ca ? `${it.ca} (concentration–area)` : ""],
+            ["Second opinion (rules)", it.fz ? `Priority ${it.fz}${it.fzv && it.fzv !== "agrees" ? " – " + it.fzv.replace("rule-based opinion ", "") + " than the points" : " – agrees"}` : ""],
+            ["Learned model", it.lpct ? `in the top ${top}% of the area` : ""], ["Raised by", clean(it.lup)], ["Lowered by", clean(it.ldn)],
+            ["Expected hit rate", it.hit ? `${Math.round(+it.hit * 100)}%` : ""], ["Latitude, longitude", `${(+it.lat).toFixed(6)}, ${(+it.lon).toFixed(6)}`]])}
+      </details>`;
   } else if (k === "c") {
     d = `<h2 style="margin:0 0 4px">Collar ${esc(id)}${it.pri ? ` <span class="tag">#${esc(it.pri)} to drill</span>` : ""}</h2><div class="mute" style="margin-bottom:8px">${esc(here)}</div>
+      <div class="grid2" style="margin:4px 0 12px"><button class="btn pri" data-go>Go</button><button class="btn" data-rec="peg">Peg it here</button></div>
       ${kv([["Target", it.target], ["Method", it.method], ["Azimuth / dip", `${it.az}° / ${it.dip}°`], ["Depth", it.len ? `${it.len} m` : ""],
             ["Confidence", it.conf], ["Collar", `${it.x} E, ${it.y} N` + (it.rl ? `, RL ${it.rl}` : "")], ["Purpose", it.purpose], ["Stage", it.stage]])}
-      <p class="mute">Peg the collar with averaged GPS, then sight the azimuth line with a compass for the rig.</p>
-      <div class="grid2"><button class="btn pri" data-go>Go</button><button class="btn" data-rec="peg">Peg it here</button></div>`;
+      <p class="mute">Peg the collar with averaged GPS, then sight the azimuth line with a compass for the rig.</p>`;
   } else {
     d = `<h2>${esc(it.name || it.id)}</h2>${kv(Object.entries(it).filter(([a]) => !["lat", "lon", "id"].includes(a)))}<div class="row" style="margin-top:10px"><button class="btn pri" data-go>Go</button></div>`;
   }
@@ -415,7 +454,7 @@ function wirePos(r) {
   };
 }
 function photoBlock(r) {
-  return `<label class="f">Photos</label><label class="btn" style="width:100%">Take or add photos<input type="file" id="f-ph" accept="image/*" capture="environment" multiple hidden></label><div class="thumbs" id="f-th"></div>`;
+  return `<label class="f">Photos</label><div class="mute" style="font-size:13px;margin:-2px 0 6px">Put a hammer, pen or scale card next to the rock. Each photo is stamped with the target, position, facing direction and time.</div><label class="btn" style="width:100%">Take or add photos<input type="file" id="f-ph" accept="image/*" capture="environment" multiple hidden></label><div class="thumbs" id="f-th"></div>`;
 }
 async function wirePhotos(r) {
   formPhotos = (r?.photos || []).slice();
@@ -424,10 +463,43 @@ async function wirePhotos(r) {
     const im = document.createElement("img"); im.src = URL.createObjectURL(p.blob); im.title = "Tap to remove";
     im.onclick = () => { if (confirm("Remove this photo?")) { formPhotos = formPhotos.filter(x => x !== id); DB.del("photos", id); draw(); } }; th.appendChild(im); } };
   await draw();
+  $("#f-ph").addEventListener("click", () => { if (S.heading == null) startCompass(); });
   $("#f-ph").onchange = async e => {
-    for (const f of e.target.files) { const blob = await shrink(f); const id = uid(); await DB.put("photos", {id, blob, name: f.name}); formPhotos.push(id); }
+    for (const f of e.target.files) {
+      const info = photoInfo(); const blob = await stampPhoto(f, info); const id = uid();
+      await DB.put("photos", Object.assign({id, blob, name: f.name}, info)); formPhotos.push(id);
+    }
     e.target.value = ""; draw();
   };
+}
+// what is known when the photo is taken: target, kind of record, GPS, facing direction, time
+function photoInfo() {
+  const me = S.me, t = ($("#f-target") && $("#f-target").value) || formTarget || "";
+  const info = {target: t, kind: formKind || "", project: S.proj ? S.proj.name : "", time: nowStamp(),
+    lat: me ? +me.lat.toFixed(7) : null, lon: me ? +me.lon.toFixed(7) : null, acc: me ? Math.round(me.acc || 0) : null,
+    heading: S.heading == null ? null : Math.round(S.heading)};
+  if (me && S.proj) { const [x, y] = ll2utm(me.lat, me.lon, S.proj.zone); info.x = Math.round(x); info.y = Math.round(y); }
+  return info;
+}
+function stampPhoto(file, info, max = 1600) {
+  return new Promise(res => {
+    const im = new Image(), url = URL.createObjectURL(file);
+    im.onload = () => { const s = Math.min(1, max / Math.max(im.width, im.height)), c = document.createElement("canvas");
+      const w = Math.round(im.width * s), h = Math.round(im.height * s), fs = Math.max(14, Math.round(w / 42)), band = Math.round(fs * 3.1);
+      c.width = w; c.height = h; const g = c.getContext("2d"); g.drawImage(im, 0, 0, w, h);
+      g.fillStyle = "rgba(0,0,0,.72)"; g.fillRect(0, h - band, w, band);
+      const z = S.proj ? `${S.proj.zone}${S.proj.south ? "S" : "N"}` : "";
+      const l1 = [info.target ? info.target : "", KIND[info.kind] ? KIND[info.kind][0] : "", info.project].filter(Boolean).join(" · ");
+      const l2 = [info.x != null ? `${info.x} E ${info.y} N (UTM ${z}) ±${info.acc} m` : "no GPS fix",
+        info.heading != null ? `facing ${info.heading}° ${compass(info.heading)}` : "", info.time.replace("T", " ").slice(0, 16)].filter(Boolean).join(" · ");
+      g.fillStyle = "#fff"; g.textBaseline = "middle"; g.font = `600 ${fs}px system-ui, -apple-system, Segoe UI, Roboto, sans-serif`;
+      g.fillText(l1, fs * 0.6, h - band + fs * 0.95, w - fs * 1.2);
+      g.font = `${Math.round(fs * 0.86)}px system-ui, -apple-system, Segoe UI, Roboto, sans-serif`;
+      g.fillText(l2, fs * 0.6, h - band + fs * 2.2, w - fs * 1.2);
+      c.toBlob(b => { URL.revokeObjectURL(url); res(b || file); }, "image/jpeg", 0.84); };
+    im.onerror = () => { URL.revokeObjectURL(url); res(file); };
+    im.src = url;
+  });
 }
 function shrink(file, max = 1600) {
   return new Promise(res => {
@@ -445,12 +517,14 @@ function targetSelect(v) {
   return `<label class="f">Target</label><select id="f-target"><option value="">(none)</option>${ts.map(t => `<option ${t.id === v ? "selected" : ""}>${esc(t.id)}</option>`).join("")}</select>`;
 }
 
+let formKind = "", formTarget = "";
 function openForm(kind, r = null, target = null, collar = null) {
   if (!S.proj) { toast("Load a Phone_package.zip first (Send tab)"); show("send"); return; }
   r = r || {};
   const isNew = !r.id;
   if (!target && isNew && S.me) { const n = nearestTarget(S.me.lat, S.me.lon, kind === "check" ? 400 : 150); if (n) target = n[0]; }
   target = r.target ?? target;
+  formKind = kind; formTarget = target || "";
   let body = "";
   if (kind === "check") {
     body = targetSelect(target) + `
@@ -514,6 +588,7 @@ function openForm(kind, r = null, target = null, collar = null) {
     if (kind === "point") rec.label = v("f-name") || "Point";
     if (rec.lat == null && kind !== "check") return toast("No position yet – wait for GPS or press Use GPS now");
     await DB.put("records", rec); await loadRecords(); closeSheet(); toast("Saved on the phone");
+    markDirty(rec.project);
   };
 }
 
@@ -525,7 +600,7 @@ async function loadRecords() {
 }
 
 // ------------------------------------------------------------------ import Phone_package.zip
-async function importPackage(file) {
+async function importPackage(file, opt = {}) {
   let z;
   try { z = await JSZip.loadAsync(file); } catch (e) { toast("That file is not a ZIP from Tapeza"); return; }
   const files = {}; z.forEach((p, f) => { if (!f.dir) files[p.split("/").pop()] = f; });
@@ -554,6 +629,13 @@ async function importPackage(file) {
   if (sg) { try { JSON.parse(sg).features.forEach(f => { const g = f.geometry; if (!g) return;
     const lines = g.type === "LineString" ? [g.coordinates] : g.type === "MultiLineString" ? g.coordinates : [];
     lines.forEach(c => P.structures.push({source: f.properties.source, trough: !!f.properties.trough, pts: c.map(([x, y]) => [y, x])})); }); } catch (e) {} }
+  P.geology = [];
+  for (const n of Object.keys(files).filter(n => /^Geology_\d+\.geojson$/.test(n)).sort()) {
+    try { const gj = JSON.parse(await txt(n)); P.geology.push({key: n, name: (gj.features[0] && gj.features[0].properties.source) || "Geology", data: gj}); } catch (e) {} }
+  P.maps = [];
+  for (const n of Object.keys(files).filter(n => /^Map_.*\.json$/.test(n))) {
+    try { const m = JSON.parse(await txt(n)), im = files["Map_" + m.image];
+      if (im) P.maps.push({key: n, name: m.name, bounds: m.bounds, note: m.note || "", blob: new Blob([await im.async("uint8array")], {type: /\.png$/i.test(m.image) ? "image/png" : "image/jpeg"})}); } catch (e) {} }
   const tr = await txt("Structural_traps.csv");
   P.traps = tr ? parseCSV(tr).map(r => ({type: r.type, status: r.status, lat: +r.lat, lon: +r.lon})).filter(p => Number.isFinite(p.lat)) : [];
   const ow = await txt("Old_workings.csv");
@@ -581,14 +663,253 @@ async function importPackage(file) {
   const zc = await txt("Strike_projection_zones.csv");
   P.zones = zc ? parseCSV(zc).map(r => ({zone: r.zone, lat: +r.lat, lon: +r.lon, why: r.why})).filter(p => Number.isFinite(p.lat)) : [];
   const old = (await DB.all("projects")).find(p => p.name === P.name);
-  if (old) { P.id = old.id; toast(`Updated ${P.name} – your records are kept`); } else toast(`Loaded ${P.name}: ${P.targets.length} targets, ${P.collars.length} collars`);
+  if (opt.remote) P.remote = opt.remote;
+  if (old && old.mymaps) P.mymaps = old.mymaps;
+  if (old) { P.id = old.id; if (!opt.quiet) toast(`Updated ${P.name} – your records are kept`); } else if (!opt.quiet) toast(`Loaded ${P.name}: ${P.targets.length} targets, ${P.collars.length} collars`);
   await DB.put("projects", P);
+  if (opt.quiet) { if (S.proj && S.proj.id === P.id) await setProject(P.id); return P; }
   await setProject(P.id); fitClaim(); show("map");
+  return P;
 }
+
+// ------------------------------------------------------------------ projects sent by Tapeza (encrypted, on the app's own site)
+const SYNC = {list: null, busy: false};
+async function unlockTPZ(buf, pw) {
+  const b = new Uint8Array(buf);
+  if (String.fromCharCode(...b.slice(0, 4)) !== "TPZ1") throw new Error("not a Tapeza file");
+  const salt = b.slice(4, 20), iv = b.slice(20, 36), body = b.slice(0, b.length - 32), ct = b.slice(36, b.length - 32), tag = b.slice(b.length - 32);
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveBits"]);
+  const bits = new Uint8Array(await crypto.subtle.deriveBits({name: "PBKDF2", hash: "SHA-256", salt, iterations: 200000}, base, 512));
+  const mk = await crypto.subtle.importKey("raw", bits.slice(32), {name: "HMAC", hash: "SHA-256"}, false, ["verify"]);
+  if (!await crypto.subtle.verify("HMAC", mk, tag, body)) throw new Error("wrong passphrase");
+  const ek = await crypto.subtle.importKey("raw", bits.slice(0, 32), "AES-CTR", false, ["decrypt"]);
+  return await crypto.subtle.decrypt({name: "AES-CTR", counter: iv, length: 128}, ek, ct);
+}
+async function fetchTPZ(name) {
+  const r = await fetch(new URL("projects/" + name, location.href), {cache: "no-cache"});
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error("site not reachable (" + r.status + ")");
+  return await r.arrayBuffer();
+}
+async function userCode(pw) {
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveBits"]);
+  const bits = new Uint8Array(await crypto.subtle.deriveBits({name: "PBKDF2", hash: "SHA-256", salt: new TextEncoder().encode("tapeza-user-index"), iterations: 100000}, base, 64));
+  return [...bits].map(x => x.toString(16).padStart(2, "0")).join("");
+}
+async function unlockKey(buf, keyB64) {
+  const b = new Uint8Array(buf), key = Uint8Array.from(atob(keyB64), c => c.charCodeAt(0));
+  if (String.fromCharCode(...b.slice(0, 4)) !== "TPZ2") throw new Error("not a project file");
+  const h = async t => new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array([...key, ...new TextEncoder().encode(t)])));
+  const mk = await crypto.subtle.importKey("raw", await h("mac"), {name: "HMAC", hash: "SHA-256"}, false, ["verify"]);
+  if (!await crypto.subtle.verify("HMAC", mk, b.slice(b.length - 32), b.slice(0, b.length - 32))) throw new Error("this project was re-locked – check for projects again");
+  const ek = await crypto.subtle.importKey("raw", await h("enc"), "AES-CTR", false, ["decrypt"]);
+  return await crypto.subtle.decrypt({name: "AES-CTR", counter: b.slice(4, 20), length: 128}, ek, b.slice(20, b.length - 32));
+}
+async function checkProjects(manual) {
+  if (SYNC.busy) return; if (!window.crypto || !crypto.subtle) { if (manual) toast("This browser cannot unlock projects – open the app from its https address"); return; }
+  if (!navigator.onLine) { if (manual) toast("No signal – try again when online"); renderSync(); return; }
+  let pw = LS.get("syncpw", "");
+  if (!pw) { if (!manual) { renderSync(); return; } pw = (prompt("Enter your passphrase (from the administrator). It is asked once.") || "").trim(); if (!pw) return; }
+  SYNC.busy = true; $("#syncmsg").textContent = "Checking…";
+  try {
+    let code = LS.get("synccode", ""); if (!code || LS.get("syncpw", "") !== pw) code = await userCode(pw);
+    let ib = await fetchTPZ("u-" + code + ".tpz"), idx = null;
+    if (ib) { try { idx = JSON.parse(new TextDecoder().decode(await unlockTPZ(ib, pw))); } catch (e) { idx = null; } }
+    if (!idx) { const lb = await fetchTPZ("index.tpz");          // the older shared list (before people had their own)
+      if (lb) { try { idx = JSON.parse(new TextDecoder().decode(await unlockTPZ(lb, pw))); idx.legacy = true; } catch (e) {} } }
+    if (!idx) { LS.set("syncpw", ""); LS.set("synccode", "");
+      $("#syncmsg").textContent = "Passphrase not recognised. Check it with the administrator, or it may have been changed. (A new person's list can take up to 10 minutes to appear.)"; return; }
+    LS.set("syncpw", pw); LS.set("synccode", code); LS.set("syncuser", idx.user || "");
+    LS.set("inbox", idx.inbox ? Object.assign({uid: idx.uid || "admin"}, idx.inbox) : null); renderUp();
+    if (Object.keys(LS.get("dirty", {})).length) setTimeout(() => sendToLaptop(false), 500);
+    SYNC.list = idx.projects || []; LS.set("synclist", SYNC.list); LS.set("synced", nowStamp());
+    const ps = await DB.all("projects"); let n = 0;
+    for (const rp of SYNC.list) { const lp = ps.find(p => p.remote && p.remote.id === rp.id || p.name === rp.title);
+      if (lp && (!lp.remote || lp.remote.updated !== rp.updated || lp.remote.code !== rp.code)) { try { if (await loadRemote(rp, true)) n++; } catch (e) {} } }
+    $("#syncmsg").textContent = `${idx.user ? "Signed in as " + idx.user + ". " : ""}Checked ${nowStamp().slice(11, 16)}: ${SYNC.list.length} project(s) for you` + (n ? `, ${n} updated on this phone.` : ".");
+    if (n) toast(`${n} project(s) updated from Tapeza`);
+  } catch (e) { $("#syncmsg").textContent = "Could not check: " + e.message; }
+  finally { SYNC.busy = false; renderSync(); }
+}
+async function loadRemote(rp, quiet) {
+  const b = await fetchTPZ(rp.code + ".tpz");
+  if (!b) { if (!quiet) toast("That project is not on the site any more – tap Check for projects"); return null; }
+  const zip = rp.key ? await unlockKey(b, rp.key) : await unlockTPZ(b, LS.get("syncpw", ""));
+  return await importPackage(new File([zip], (rp.title || "project") + "_Phone_package.zip", {type: "application/zip"}),
+    {quiet, remote: {id: rp.id, code: rp.code, updated: rp.updated}});
+}
+// ------------------------------------------------------------------ geology: the run's maps, your own maps, Macrostrat online
+const GEOPAL = ["#8DD3C7", "#FFFFB3", "#BEBADA", "#FB8072", "#80B1D3", "#FDB462", "#B3DE69", "#FCCDE5", "#D9D9D9", "#BC80BD", "#CCEBC5", "#FFED6F",
+  "#A6CEE3", "#B2DF8A", "#FB9A99", "#E31A1C", "#FF7F00", "#6A3D9A", "#B15928", "#1F78B4"];
+function unitColour(p) { if (p && /^#[0-9a-f]{6}$/i.test(p.color || "")) return p.color;
+  const s = String((p && (p.code || p.unit)) || ""); let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) >>> 0; return GEOPAL[h % GEOPAL.length]; }
+function geoState() { const P = S.proj; return LS.get("geo_" + (P ? P.id : ""), {on: [], op: 0.5}); }
+function setGeoState(st) { if (S.proj) LS.set("geo_" + S.proj.id, st); drawGeology(); renderGeoSheet(); }
+function geoLayers() { const P = S.proj; if (!P) return [];
+  return [...(P.geology || []).map(g => ({key: g.key, name: g.name, kind: "vector", data: g.data, from: "Tapeza run"})),
+          ...(P.maps || []).map(m => ({key: m.key, name: m.name, kind: "image", blob: m.blob, bounds: m.bounds, from: "Tapeza run"})),
+          ...(P.mymaps || []).map(m => ({key: m.key, name: m.name, kind: m.kind, data: m.data, blob: m.blob, bounds: m.bounds, from: "this phone", own: true})),
+          {key: "macrostrat", name: "Global geological map (Macrostrat, online)", kind: "tiles", from: "internet"}]; }
+const geoUrls = [];
+function drawGeology() {
+  GEO.clearLayers(); geoUrls.splice(0).forEach(u => URL.revokeObjectURL(u));
+  if (geoTiles) { map.removeLayer(geoTiles); geoTiles = null; }
+  const st = geoState(), op = st.op ?? 0.5;
+  geoLayers().filter(l => st.on.includes(l.key)).forEach(l => {
+    if (l.kind === "tiles") { geoTiles = L.tileLayer("https://tiles.macrostrat.org/carto/{z}/{x}/{y}.png", {pane: "geo", opacity: op, maxZoom: 20, maxNativeZoom: 16,
+      attribution: "Geology © Macrostrat (CC-BY 4.0) and source maps"}).addTo(map); return; }
+    if (l.kind === "image") { const u = URL.createObjectURL(l.blob); geoUrls.push(u); L.imageOverlay(u, l.bounds, {pane: "geo", opacity: op}).addTo(GEO); return; }
+    L.geoJSON(l.data, {pane: "geo", style: f => ({color: "#444", weight: 0.8, fillColor: unitColour(f.properties), fillOpacity: op}),
+      pointToLayer: (f, ll) => L.circleMarker(ll, {pane: "geo", radius: 5, color: "#333", weight: 1, fillColor: "#FFD54F", fillOpacity: 1}),
+      onEachFeature: (f, ly) => { const p = f.properties || {};
+        const t = [p.unit || p.name, p.lith, p.age, p.code && "code " + p.code, p.description || p.descrip].filter(Boolean).map(esc).join("<br>");
+        ly.bindPopup(`<b>${esc(l.name)}</b><br>${t || "(no description)"}`); }}).addTo(GEO); });
+}
+function renderGeoSheet() {
+  const el = $("#geolist"); if (!el || !sheet.classList.contains("on")) return;
+  const st = geoState();
+  el.innerHTML = geoLayers().map(l => `<label class="it" style="align-items:center"><input type="checkbox" data-geo="${esc(l.key)}" ${st.on.includes(l.key) ? "checked" : ""} style="width:22px;height:22px">
+    <div class="grow"><b>${esc(l.name)}</b><div class="mute" style="font-size:12.5px">${l.kind === "image" ? "map image" : l.kind === "tiles" ? "needs signal unless saved for offline" : "map units – tap one for its rock type"} · ${esc(l.from)}</div></div>
+    ${l.own ? `<button class="btn sm" data-geodel="${esc(l.key)}">Remove</button>` : ""}</label>`).join("");
+  $$("#geolist [data-geo]").forEach(c => c.onchange = () => { const s2 = geoState(); s2.on = c.checked ? [...new Set([...s2.on, c.dataset.geo])] : s2.on.filter(k => k !== c.dataset.geo); setGeoState(s2); });
+  $$("#geolist [data-geodel]").forEach(b => b.onclick = async () => { if (!confirm("Remove this map from the phone?")) return;
+    S.proj.mymaps = (S.proj.mymaps || []).filter(m => m.key !== b.dataset.geodel); await DB.put("projects", S.proj); setGeoState(geoState()); });
+}
+function openGeology() {
+  if (!S.proj) { toast("Load a project first"); return; }
+  const st = geoState();
+  openSheet(`<h2 style="margin:0 0 8px">Geology</h2><div id="geolist" class="list"></div>
+    <label class="f" for="geoop">See-through</label><input type="range" id="geoop" min="0.15" max="0.95" step="0.05" value="${st.op ?? 0.5}" style="width:100%">
+    <label class="btn" style="width:100%;margin-top:10px">Add a map from this phone (KML, KMZ, GeoJSON)<input type="file" id="geofile" accept=".kml,.kmz,.geojson,.json,application/vnd.google-earth.kmz,application/vnd.google-earth.kml+xml" hidden></label>
+    <p class="mute" style="font-size:13px">A scanned map lined up in Google Earth (Add › Image overlay, saved as KMZ) shows as a picture. Maps from the laptop: "Tapeza - Add a map to the phone". The Macrostrat map is kept for offline use by Send › Map for offline use while it is switched on.</p>`);
+  renderGeoSheet();
+  $("#geoop").oninput = e => { const s2 = geoState(); s2.op = +e.target.value; LS.set("geo_" + S.proj.id, s2); drawGeology(); };
+  $("#geofile").onchange = async e => { const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+    try { const m = await readUserMap(f); S.proj.mymaps = [...(S.proj.mymaps || []), ...m]; await DB.put("projects", S.proj);
+      const s2 = geoState(); s2.on = [...new Set([...s2.on, ...m.map(x => x.key)])]; setGeoState(s2);
+      toast(`Added ${m.map(x => x.name).join(", ")}`); fitLayer(m[0]); } catch (err) { toast("Could not read that map: " + err.message); } };
+}
+function fitLayer(m) { try { if (m.bounds) map.fitBounds(m.bounds); else map.fitBounds(L.geoJSON(m.data).getBounds()); } catch (e) {} }
+// KML / KMZ / GeoJSON from the phone: vectors become a layer, image overlays (GroundOverlay) become a picture
+async function readUserMap(f) {
+  const name = f.name.replace(/\.(kmz|kml|geojson|json)$/i, "");
+  if (/\.(geo)?json$/i.test(f.name)) { const d = JSON.parse(await f.text()); return [{key: "my_" + uid(), name, kind: "vector", data: d}]; }
+  let kmlText, zip = null;
+  if (/\.kmz$/i.test(f.name)) { zip = await JSZip.loadAsync(f); const k = Object.keys(zip.files).find(n => /\.kml$/i.test(n)); if (!k) throw new Error("no KML inside");
+    kmlText = await zip.files[k].async("string"); } else kmlText = await f.text();
+  const doc = new DOMParser().parseFromString(kmlText, "text/xml"), out = [];
+  const tag = (el, t) => el.getElementsByTagNameNS("*", t)[0], tags = (el, t) => [...el.getElementsByTagNameNS("*", t)];
+  for (const go of tags(doc, "GroundOverlay")) {
+    const href = tag(go, "href") && tag(go, "href").textContent.trim(), box = tag(go, "LatLonBox"); if (!href || !box) continue;
+    const v = k => +(tag(box, k) ? tag(box, k).textContent : 0);
+    if (Math.abs(v("rotation")) > 0.5) toast("This overlay is rotated in Google Earth; it is shown without the rotation");
+    let blob = null; if (zip) { const zf = zip.file(href) || zip.file(decodeURIComponent(href)); if (zf) blob = new Blob([await zf.async("uint8array")], {type: /\.png$/i.test(href) ? "image/png" : "image/jpeg"}); }
+    if (!blob) { toast("The overlay picture must be inside the KMZ"); continue; }
+    out.push({key: "my_" + uid(), name: (tag(go, "name") && tag(go, "name").textContent) || name, kind: "image", blob, bounds: [[v("south"), v("west")], [v("north"), v("east")]]});
+  }
+  const feats = [], co = t => t.trim().split(/\s+/).map(c => c.split(",").map(Number)).filter(a => a.length >= 2 && a.every(Number.isFinite)).map(a => [a[0], a[1]]);
+  for (const pm of tags(doc, "Placemark")) {
+    const props = {name: tag(pm, "name") ? tag(pm, "name").textContent : "", description: tag(pm, "description") ? tag(pm, "description").textContent.replace(/<[^>]+>/g, " ").slice(0, 300) : ""};
+    props.unit = props.name;
+    tags(pm, "Polygon").forEach(pg => { const ob = tag(pg, "outerBoundaryIs"); const c = ob && tag(ob, "coordinates"); if (c) feats.push({type: "Feature", properties: props, geometry: {type: "Polygon", coordinates: [co(c.textContent)]}}); });
+    tags(pm, "LineString").forEach(ls => { const c = tag(ls, "coordinates"); if (c) feats.push({type: "Feature", properties: props, geometry: {type: "LineString", coordinates: co(c.textContent)}}); });
+    tags(pm, "Point").forEach(pt => { const c = tag(pt, "coordinates"); if (c) { const a = co(c.textContent)[0]; if (a) feats.push({type: "Feature", properties: props, geometry: {type: "Point", coordinates: a}}); } });
+  }
+  if (feats.length) out.push({key: "my_" + uid(), name, kind: "vector", data: {type: "FeatureCollection", features: feats}});
+  if (!out.length) throw new Error("no areas, lines, points or image overlays found");
+  return out;
+}
+$("#b-geo").onclick = openGeology;
+
+// ------------------------------------------------------------------ field-only projects (no Tapeza run yet)
+async function newFieldProject() {
+  const name = (prompt("Name of the area or claim (a field project – Tapeza runs on it later)") || "").trim(); if (!name) return;
+  let zone = 35, south = true;
+  if (S.me) { zone = Math.floor((S.me.lon + 180) / 6) + 1; south = S.me.lat < 0; }
+  const P = {id: "field_" + uid(), name, field_only: true, zone, south, deposit: "", imported: nowStamp(), file: "",
+    targets: [], collars: [], pegs: [], mines: [], structures: [], traps: [], workings: [], zones: []};
+  await DB.put("projects", P); await setProject(P.id); show("record");
+  toast("Field project started – record samples, old workings, outcrops and pegs; they go to the laptop");
+}
+
+// ------------------------------------------------------------------ send field data to the laptop by itself
+const UP = {busy: false, timer: null};
+function inboxCfg() { const c = LS.get("inbox", null); return c && c.repo && c.token && c.key ? c : null; }
+function markDirty(pid) { const d = LS.get("dirty", {}); d[pid] = nowStamp(); LS.set("dirty", d); clearTimeout(UP.timer); UP.timer = setTimeout(() => sendToLaptop(false), 20000); renderUp(); }
+async function lockForLaptop(bytes, keyB64) {
+  const key = Uint8Array.from(atob(keyB64), c => c.charCodeAt(0)), iv = crypto.getRandomValues(new Uint8Array(16));
+  const h = async t => new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array([...key, ...new TextEncoder().encode(t)])));
+  const ek = await crypto.subtle.importKey("raw", await h("enc"), "AES-CTR", false, ["encrypt"]);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({name: "AES-CTR", counter: iv, length: 128}, ek, bytes));
+  const head = new Uint8Array([84, 80, 90, 50, ...iv]), body = new Uint8Array(head.length + ct.length); body.set(head); body.set(ct, head.length);
+  const mk = await crypto.subtle.importKey("raw", await h("mac"), {name: "HMAC", hash: "SHA-256"}, false, ["sign"]);
+  const tag = new Uint8Array(await crypto.subtle.sign("HMAC", mk, body)), out = new Uint8Array(body.length + 32); out.set(body); out.set(tag, body.length);
+  return out;
+}
+function b64(u8) { let s = ""; for (let i = 0; i < u8.length; i += 32768) s += String.fromCharCode(...u8.subarray(i, i + 32768)); return btoa(s); }
+async function sendToLaptop(manual) {
+  const c = inboxCfg();
+  if (!c) { if (manual) toast("Sending to the laptop is not set up – ask the administrator, then tap Check for projects"); return; }
+  if (!navigator.onLine) { if (manual) toast("No signal – it will be sent when you are back online"); return; }
+  if (UP.busy) return; UP.busy = true; renderUp();
+  const dirty = LS.get("dirty", {}), sent = LS.get("sentAt", {}); let n = 0, err = "";
+  try {
+    const ps = await DB.all("projects"), all = await DB.all("records");
+    for (const P of ps) {
+      if (!dirty[P.id] && !(manual && !Object.keys(dirty).length && S.proj && P.id === S.proj.id)) continue;
+      const R = all.filter(r => r.project === P.id); if (!R.length) continue;
+      const {blob} = await buildZip(P, R);
+      const locked = await lockForLaptop(new Uint8Array(await blob.arrayBuffer()), c.key);
+      const path = `inbox/${c.uid}/${nowStamp().replace(/\D/g, "").slice(0, 14)}_${uid()}.tpz`;
+      const r = await fetch(`https://api.github.com/repos/${c.repo}/contents/${path}`, {method: "PUT",
+        headers: {"Authorization": "Bearer " + c.token, "Accept": "application/vnd.github+json"},
+        body: JSON.stringify({message: `Field data: ${P.name}`, content: b64(locked)})});
+      if (!r.ok) { err = `the inbox refused it (${r.status})`; break; }
+      delete dirty[P.id]; sent[P.id] = nowStamp(); n++;
+    }
+  } catch (e) { err = e.message; }
+  LS.set("dirty", dirty); LS.set("sentAt", sent); UP.busy = false; renderUp();
+  if (err) { if (manual) toast("Not sent: " + err); }
+  else if (n) toast(`Field data sent to the laptop (${n} project${n > 1 ? "s" : ""})`); else if (manual) toast("Nothing new to send");
+}
+function renderUp() {
+  const el = $("#upmsg"); if (!el) return;
+  const c = inboxCfg(), d = LS.get("dirty", {}), s = LS.get("sentAt", {}), pid = S.proj && S.proj.id;
+  $("#b-up").hidden = !c;
+  el.textContent = !c ? "Sending straight to the laptop is not set up yet – use Share ZIP below." :
+    UP.busy ? "Sending…" : pid && d[pid] ? "Changes not sent yet – they go by themselves when there is signal." :
+    pid && s[pid] ? `Sent to the laptop ${s[pid].replace("T", " ").slice(0, 16)}.` : "Records go to the laptop by themselves when there is signal.";
+}
+$("#b-up").onclick = () => sendToLaptop(true);
+$("#b-fieldproj").onclick = newFieldProject;
+$("#w-field").onclick = newFieldProject;
+window.addEventListener("online", () => sendToLaptop(false));
+
+async function renderSync() {
+  const el = $("#rplist"); if (!el) return;
+  const list = SYNC.list || LS.get("synclist", []), ps = await DB.all("projects");
+  if (!LS.get("syncpw", "")) { el.innerHTML = '<p class="mute">Tap <b>Check for projects</b> and enter the passphrase the administrator gave you. It is asked once; you then see the projects assigned to you.</p>'; return; }
+  const shared = new Set(list.map(rp => rp.id));
+  const gone = ps.filter(p => p.remote && !shared.has(p.remote.id));
+  el.innerHTML = list.map(rp => { const lp = ps.find(p => p.remote && p.remote.id === rp.id || p.name === rp.title);
+    const st = !lp ? "new" : (lp.remote && lp.remote.updated === rp.updated && lp.remote.code === rp.code ? "on phone" : "update");
+    return `<div class="it"><div class="pill" style="background:${st === "new" ? "#E0B43C" : st === "update" ? "#F28C28" : "#1B7F4B"}">${esc((rp.title || "P")[0])}</div>
+    <div class="grow"><b>${esc(rp.title)}</b><div class="mute" style="font-size:13px">${esc(rp.deposit || "")} · ${rp.targets ?? "?"} targets${rp.p1 != null ? " · " + rp.p1 + " P1" : ""} · sent ${esc((rp.updated || "").replace("T", " "))}</div></div>
+    ${st === "on phone" ? '<span class="mute" style="font-size:13px">on phone</span>' : `<button class="btn sm pri" data-rload="${esc(rp.id)}">${st === "new" ? "Load" : "Update"}</button>`}</div>`; }).join("") || '<p class="mute">No projects assigned to you yet.</p>';
+  if (gone.length) el.innerHTML += `<p class="mute" style="font-size:13px">No longer shared with you (kept on this phone until you remove it under On this phone): ${gone.map(p => esc(p.name)).join(", ")}</p>`;
+  $$("#rplist [data-rload]").forEach(b => b.onclick = async () => { b.disabled = true; b.textContent = "…";
+    try { await loadRemote(list.find(x => x.id === b.dataset.rload), false); } catch (e) { toast("Could not load: " + e.message); b.disabled = false; b.textContent = "Load"; } });
+}
+$("#b-sync").onclick = () => checkProjects(true);
+$("#w-check").onclick = () => { show("send"); checkProjects(true); };
+$("#w-file").onclick = () => $("#pkg").click();
+$("#b-syncpw").onclick = () => { LS.set("syncpw", ""); LS.set("synccode", ""); LS.set("synclist", []); SYNC.list = null; renderSync(); checkProjects(true); };
+window.addEventListener("online", () => checkProjects(false));
 $("#pkg").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) importPackage(f); };
 
 async function setProject(id) {
   S.proj = id ? await DB.get("projects", id) : null; LS.set("project", id);
+  $("#welcome").hidden = !!S.proj;
   $("#ptitle").innerHTML = S.proj ? `${esc(S.proj.name)}<small>${S.proj.targets.length} targets · ${S.proj.collars.length} collars · UTM ${S.proj.zone}${S.proj.south ? "S" : "N"}</small>` : "Tapeza Field<small>No project loaded</small>";
   S.target = null; $("#navbox").classList.remove("on");
   await loadRecords();
@@ -596,9 +917,10 @@ async function setProject(id) {
 
 // ------------------------------------------------------------------ send / export
 async function renderSend() {
+  renderSync(); renderUp();
   const ps = await DB.all("projects"), all = await DB.all("records");
   $("#plist").innerHTML = ps.map(p => `<div class="it" data-pid="${esc(p.id)}"><div class="pill" style="background:${S.proj && p.id === S.proj.id ? "#1F3864" : "#9AA3B2"}">${esc(p.name[0] || "P")}</div>
-    <div class="grow"><b>${esc(p.name)}</b><div class="mute" style="font-size:13px">${p.targets.length} targets · ${all.filter(r => r.project === p.id).length} records · loaded ${esc(p.imported)}</div></div>
+    <div class="grow"><b>${esc(p.name)}</b><div class="mute" style="font-size:13px">${p.field_only ? "field project · " : p.targets.length + " targets · "} ${all.filter(r => r.project === p.id).length} records · loaded ${esc(p.imported)}</div></div>
     <button class="btn sm" data-ren="${esc(p.id)}">Rename</button><button class="btn sm warn" data-delp="${esc(p.id)}">Remove</button></div>`).join("") || '<p class="mute">No projects yet.</p>';
   $$("#plist [data-ren]").forEach(b => b.onclick = async () => { const p = ps.find(x => x.id === b.dataset.ren), n = prompt("Project name", p.name);
     if (n && n.trim()) { p.name = n.trim(); await DB.put("projects", p); if (S.proj && S.proj.id === p.id) await setProject(p.id); renderSend(); } });
@@ -618,8 +940,8 @@ function circMeanStrike(a) {   // axial mean of strikes (0–180)
   const s = a.reduce((t, x) => t + Math.sin(2 * x * Math.PI / 180), 0), c = a.reduce((t, x) => t + Math.cos(2 * x * Math.PI / 180), 0);
   return ((Math.atan2(s, c) * 90 / Math.PI) + 360) % 180;
 }
-async function buildZip() {
-  const P = S.proj, R = S.records, zone = P.zone, south = P.south;
+async function buildZip(P = S.proj, R = S.records) {
+  const zone = P.zone, south = P.south;
   const U = r => r.lat != null ? ll2utm(r.lat, r.lon, zone) : [null, null];
   const z = new JSZip(), date = today(), slug = P.name.replace(/[^A-Za-z0-9]+/g, "_");
   const latestCheck = {};
@@ -659,9 +981,16 @@ async function buildZip() {
     properties: {name: r.label || KIND[r.kind][0], type: KIND[r.kind][0], target: r.target || "", status: r.status || "", sample: r.sid || "",
       detail: r.mtype ? `${r.mtype} ${r.strike}/${r.dip}` : (r.wtype || r.ptype || r.stype || ""), notes: r.notes || "", gps_m: Math.round(r.acc || 0), by: r.by || "", date: r.time}}));
   z.file("edits/Phone_field_points.geojson", JSON.stringify({type: "FeatureCollection", name: "Phone field points", features: feats}, null, 1));
-  let nph = 0;
-  for (const r of R) for (const p of r.photos || []) { const ph = await DB.get("photos", p); if (ph) { z.file(`field/photos/${p}.jpg`, ph.blob); nph++; } }
-  z.file("tapeza_field.json", JSON.stringify({app: "Tapeza Field", version: VERSION, project: P.name, project_id: P.id, utm_zone: zone, south,
+  let nph = 0; const prow = [];
+  for (const r of R) for (const p of r.photos || []) { const ph = await DB.get("photos", p); if (!ph) continue;
+    z.file(`field/photos/${p}.jpg`, ph.blob); nph++;
+    const lat = ph.lat ?? r.lat, lon = ph.lon ?? r.lon, xy = lat != null ? ll2utm(lat, lon, zone) : [null, null];
+    prow.push({file: `photos/${p}.jpg`, record: r.label || KIND[r.kind][0], kind: KIND[r.kind][0], target: ph.target || r.target || "",
+      status: r.status || "", easting: xy[0] != null ? xy[0].toFixed(1) : "", northing: xy[1] != null ? xy[1].toFixed(1) : "",
+      latitude: lat != null ? (+lat).toFixed(7) : "", longitude: lon != null ? (+lon).toFixed(7) : "", gps_m: ph.acc ?? Math.round(r.acc || 0),
+      facing_deg: ph.heading ?? "", taken: ph.time || r.time, notes: r.notes || ""}); }
+  z.file("field/Photos.csv", toCSV(["file", "record", "kind", "target", "status", "easting", "northing", "latitude", "longitude", "gps_m", "facing_deg", "taken", "notes"], prow));
+  z.file("tapeza_field.json", JSON.stringify({app: "Tapeza Field", version: VERSION, project: P.name, project_id: P.id, field_only: !!P.field_only, utm_zone: zone, south,
     exported: nowStamp(), by: settings.name, counts: {checks: checks.length, samples: smp.length, measurements: meas.length, workings_pegs: ex.length, photos: nph}}, null, 1));
   z.file("README.txt", `Tapeza Field export – ${P.name} – ${nowStamp()}\r\nIn Tapeza: Field > Import phone field data... and choose this ZIP.\r\n` +
     `Coordinates: WGS 84 / UTM zone ${zone}${south ? "S" : "N"} (easting, northing) and latitude/longitude.\r\n`);
@@ -704,7 +1033,8 @@ $("#b-off").onclick = async () => {
   for (let z = 12; z <= 18; z++) { const ts = tilesFor(b, z); if (list.length + ts.length * 2 > 6000) break; list = list.concat(ts); }
   const urls = [];
   list.forEach(([z, x, y]) => { urls.push(`https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`);
-    if (z <= 17) urls.push(`https://${"abc"[(x + y) % 3]}.tile.opentopomap.org/${z}/${x}/${y}.png`); });
+    if (z <= 17) urls.push(`https://${"abc"[(x + y) % 3]}.tile.opentopomap.org/${z}/${x}/${y}.png`);
+    if (z <= 16 && geoState().on.includes("macrostrat")) urls.push(`https://tiles.macrostrat.org/carto/${z}/${x}/${y}.png`); });
   let done = 0, bad = 0, i = 0; const btn = $("#b-off"); btn.disabled = true;
   const work = async () => { while (i < urls.length) { const u = urls[i++]; try { const r = await fetch(u, {mode: "no-cors"}); if (!r || (r.type !== "opaque" && !r.ok)) bad++; } catch (e) { bad++; }
     done++; if (done % 10 === 0 || done === urls.length) $("#offmsg").textContent = `Saving map tiles: ${done} of ${urls.length}${bad ? ` (${bad} failed)` : ""}`; } };
@@ -733,6 +1063,7 @@ $("#stlegend").innerHTML = STATUS.map(s => `<div class="it"><div class="pill" st
   await setProject(pid && ps.find(p => p.id === pid) ? pid : (ps[0]?.id || null));
   if (S.proj) fitClaim();
   startGPS();
-  window.TF = {S, DB, ll2utm, utm2ll, buildZip, importPackage, openForm, setProject};
+  renderSync(); setTimeout(() => checkProjects(false), 1500);
+  window.TF = {checkProjects, unlockTPZ, S, DB, ll2utm, utm2ll, buildZip, importPackage, openForm, setProject};
 })();
 }

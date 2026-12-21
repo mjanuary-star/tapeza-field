@@ -1,9 +1,9 @@
 /* Tapeza Field service worker: the app works offline; map tiles you have viewed or saved stay available. */
-const APP = "tapeza-field-v1.2.0";
+const APP = "tapeza-field-v1.6.1";
 const TILES = "tapeza-tiles-v1";
 const FILES = ["./", "./index.html", "./app.js", "./manifest.webmanifest", "./vendor/leaflet.js", "./vendor/leaflet.css",
   "./vendor/jszip.min.js", "./icon-192.png", "./icon-512.png", "./icon-maskable-512.png", "./apple-touch-icon.png"];
-const TILE_HOSTS = ["server.arcgisonline.com", "tile.openstreetmap.org", "tile.opentopomap.org"];
+const TILE_HOSTS = ["server.arcgisonline.com", "tile.openstreetmap.org", "tile.opentopomap.org", "tiles.macrostrat.org"];
 
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(APP).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));

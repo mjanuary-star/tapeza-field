@@ -68,8 +68,16 @@ textarea{min-height:80px;resize:vertical}
 #arrow{width:74px;height:74px;flex:none}
 #navbox .big{font-size:26px;font-weight:700;line-height:1.1}
 #mapbtns{position:absolute;right:10px;top:10px;z-index:900;display:flex;flex-direction:column;gap:8px}
-#mapbtns button{width:46px;height:46px;border-radius:12px;border:0;background:var(--card);box-shadow:0 2px 10px rgba(0,0,0,.25);display:grid;place-items:center}
-#mapbtns svg{width:24px;height:24px}
+#mapbtns button{width:62px;min-height:52px;border-radius:12px;border:0;background:var(--card);box-shadow:0 2px 10px rgba(0,0,0,.25);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;padding:5px 2px;color:var(--ink)}
+#mapbtns svg{width:22px;height:22px}
+#mapbtns span{font-size:10.5px;font-weight:600;line-height:1.1}
+#mapbtns button.rec{background:var(--navy);color:#fff}
+#mapbtns button.off{opacity:.5}
+#welcome[hidden]{display:none}
+#welcome{position:absolute;left:12px;right:84px;top:150px;z-index:950;box-shadow:0 4px 18px rgba(0,0,0,.25)}
+#sheet .x{position:sticky;top:0;float:right;margin:-4px -4px 0 0;width:40px;height:40px;border-radius:50%;border:1px solid var(--line);background:var(--card);font-size:18px;color:var(--ink);z-index:2}
+details.more{margin-top:12px;border-top:1px solid var(--line);padding-top:8px}
+details.more summary{font-weight:650;color:var(--navy);padding:6px 0;cursor:pointer}
 #sheet{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:2000;display:none}
 #sheet.on{display:block}
 #sheet .in{position:absolute;inset:auto 0 0 0;max-height:92%;overflow:auto;background:var(--bg);border-radius:18px 18px 0 0;padding:14px 14px calc(var(--safe-b) + 18px)}
@@ -100,10 +108,20 @@ textarea{min-height:80px;resize:vertical}
 <section class="view on" id="v-map">
   <div id="map"></div>
   <div id="mapbtns">
-    <button id="b-me" aria-label="Go to my position"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="#1E88E5"/><circle cx="12" cy="12" r="8" fill="none" stroke="#1E88E5" stroke-width="2"/></svg></button>
-    <button id="b-claim" aria-label="Show the claim"><svg viewBox="0 0 24 24"><path d="M4 7l6-3 10 4-2 11-12-2z" fill="none" stroke="#C00000" stroke-width="2.2"/></svg></button>
-    <button id="b-layer" aria-label="Change base map"><svg viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5z M3 13l9 5 9-5" fill="none" stroke="#1F3864" stroke-width="2"/></svg></button>
-    <button id="b-add" aria-label="Record here"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="#1F3864" stroke-width="2.6"/></svg></button>
+    <button id="b-me" aria-label="Go to my position"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="#1E88E5"/><circle cx="12" cy="12" r="8" fill="none" stroke="#1E88E5" stroke-width="2"/></svg><span>Me</span></button>
+    <button id="b-claim" aria-label="Show the claim"><svg viewBox="0 0 24 24"><path d="M4 7l6-3 10 4-2 11-12-2z" fill="none" stroke="#C00000" stroke-width="2.2"/></svg><span>Claim</span></button>
+    <button id="b-layer" aria-label="Change base map"><svg viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5z M3 13l9 5 9-5" fill="none" stroke="#1F3864" stroke-width="2"/></svg><span>Base map</span></button>
+    <button id="b-geo" aria-label="Geological maps"><svg viewBox="0 0 24 24"><path d="M3 17c4-6 6-6 9-2s5 4 9-3" fill="none" stroke="#2E7D32" stroke-width="2.2"/><path d="M3 21h18M3 11c4-5 7-5 10-1" fill="none" stroke="#8D6E63" stroke-width="2"/></svg><span>Geology</span></button>
+    <button id="b-lines" aria-label="Show or hide structures"><svg viewBox="0 0 24 24"><path d="M3 18L21 6M3 10l8 10" fill="none" stroke="#7B1FA2" stroke-width="2.2" stroke-dasharray="4 2"/></svg><span>Structures</span></button>
+    <button id="b-add" aria-label="Record here" class="rec"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="#fff" stroke-width="2.6"/></svg><span>Record here</span></button>
+  </div>
+  <div id="welcome" class="card" hidden>
+    <h2 style="margin-top:0">Welcome to Tapeza Field</h2>
+    <p style="margin:0 0 10px">No project on this phone yet. Projects sent from Tapeza on the laptop load here.</p>
+    <button class="btn pri" id="w-check" style="width:100%">Check for projects</button>
+    <button class="btn" id="w-field" style="width:100%;margin-top:8px">Start a field project (collect first)</button>
+    <button class="btn" id="w-file" style="width:100%;margin-top:8px">Load a Phone_package.zip file</button>
+    <p class="mute" style="margin:8px 0 0;font-size:13px">The first check asks for the passphrase the administrator gave you.</p>
   </div>
   <div id="navbox">
     <svg id="arrow" viewBox="0 0 100 100"><circle cx="50" cy="50" r="46" fill="none" stroke="var(--line)" stroke-width="4"/><g id="arrg"><path d="M50 10 L70 62 L50 52 L30 62 Z" fill="#D7263D"/></g><text x="50" y="94" text-anchor="middle" font-size="11" fill="var(--mute)" id="hdgtxt"></text></svg>
@@ -142,17 +160,24 @@ textarea{min-height:80px;resize:vertical}
 
 <section class="view" id="v-send">
   <div class="card">
-    <h2>Send to Tapeza</h2>
-    <p class="mute" style="margin-top:0">Makes one ZIP for the desktop: target field status, hits and misses for learning, strike and dip for the drill design, samples, old workings and pegs for the drill checks, all points and photos. In Tapeza: <b>Field › Import phone field data…</b></p>
-    <div class="grid3" style="margin:10px 0" id="sendstats"></div>
-    <div class="row"><button class="btn gold grow" id="b-share">Share ZIP (WhatsApp, email…)</button><button class="btn grow" id="b-save">Save ZIP</button></div>
-    <p class="mute" id="sendmsg" style="margin-bottom:0"></p>
+    <h2>Projects</h2>
+    <p class="mute" style="margin-top:0">Projects sent by Tapeza appear here by themselves when you have signal; projects already on the phone are kept up to date.</p>
+    <div class="row"><button class="btn pri grow" id="b-sync">Check for projects</button><button class="btn sm" id="b-syncpw">Switch user</button></div>
+    <p class="mute" id="syncmsg" style="margin:6px 0 0"></p>
+    <div class="list" id="rplist" style="margin-top:8px"></div>
+    <h2 style="margin-top:14px">On this phone</h2>
+    <button class="btn" id="b-fieldproj" style="width:100%;margin-bottom:8px">Start a field project (no Tapeza run yet)</button>
+    <label class="btn" style="width:100%">Load a Phone_package.zip file<input type="file" id="pkg" accept=".zip,application/zip" hidden></label>
+    <div class="list" id="plist" style="margin-top:8px"></div>
   </div>
   <div class="card">
-    <h2>Projects</h2>
-    <p class="mute" style="margin-top:0">Load the <b>Phone_package.zip</b> from Tapeza (sent by WhatsApp or email, or copied to the phone).</p>
-    <label class="btn pri" style="width:100%">Load Phone_package.zip<input type="file" id="pkg" accept=".zip,application/zip" hidden></label>
-    <div class="list" id="plist" style="margin-top:8px"></div>
+    <h2>Send to Tapeza</h2>
+    <p id="upmsg" style="margin:0 0 8px"></p>
+    <button class="btn pri" id="b-up" style="width:100%;margin-bottom:10px" hidden>Send to the laptop now</button>
+    <p class="mute" style="margin-top:0">Makes one ZIP for the desktop: target field status, hits and misses for learning, strike and dip for the drill design, samples, old workings and pegs for the drill checks, all points and photos. In Tapeza: <b>Field › Import phone field data…</b></p>
+    <div class="grid3" style="margin:10px 0" id="sendstats"></div>
+    <div class="row"><button class="btn grow" id="b-share">Share ZIP (WhatsApp, email…)</button><button class="btn grow" id="b-save">Save ZIP</button></div>
+    <p class="mute" id="sendmsg" style="margin-bottom:0"></p>
   </div>
   <div class="card">
     <h2>Map for offline use</h2>
@@ -172,10 +197,11 @@ textarea{min-height:80px;resize:vertical}
 </section>
 
 <section class="view" id="v-help">
+  <div class="card" style="text-align:center"><b>Tapeza Field <span id="appver"></span></b><div class="mute" style="font-size:13px">If this is not the latest version, close the app fully and open it again with signal.</div></div>
   <div class="card"><h2>How to use Tapeza Field</h2>
   <ol style="padding-left:20px;margin:0">
-  <li>In Tapeza on the computer, finish a run; send <b>exports\Phone_package.zip</b> to the phone (WhatsApp, email, USB).</li>
-  <li>Here: <b>Send › Load Phone_package.zip</b>. The claim, targets, drill collars, pegging beacons and nearby mines appear on the map.</li>
+  <li>In Tapeza on the computer, finish a run. With phone sync on, it is sent to the phones by itself (locked with your passphrase).</li>
+  <li>Here: <b>Send › Check for projects</b> (asks for the passphrase once) and tap <b>Load</b>. The claim, targets, drill collars, pegging beacons and nearby mines appear on the map. Without phone sync, send <b>exports\Phone_package.zip</b> by WhatsApp or email and use <b>Load a Phone_package.zip file</b>.</li>
   <li>While you have signal, <b>Save map tiles</b> so the map works without signal.</li>
   <li><b>Targets</b>: tap one, then <b>Go</b>. The arrow points to it (turn the compass on) with the distance.</li>
   <li>At the target: <b>Record › Target check</b> – status, rock, alteration, veins, notes, photos, strike and dip.</li>
