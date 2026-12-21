@@ -1,5 +1,5 @@
 /* Tapeza Field service worker: the app works offline; map tiles you have viewed or saved stay available. */
-const APP = "tapeza-field-v1.6.2";
+const APP = "tapeza-field-v1.8.0";
 const TILES = "tapeza-tiles-v1";
 const FILES = ["./", "./index.html", "./app.js", "./manifest.webmanifest", "./vendor/leaflet.js", "./vendor/leaflet.css",
   "./vendor/jszip.min.js", "./icon-192.png", "./icon-512.png", "./icon-maskable-512.png", "./apple-touch-icon.png"];
@@ -31,11 +31,29 @@ self.addEventListener("fetch", e => {
     return;
   }
   if (u.origin === location.origin) {
-    // the app itself: network first so updates arrive, the saved copy when offline
-    e.respondWith(fetch(e.request, {cache: "no-cache"}).then(r => {
-      if (r.ok) caches.open(APP).then(c => c.put(e.request, r.clone()));
-      return r;
-    }).catch(() => caches.match(e.request, {ignoreSearch: true}).then(r => r || caches.match("./index.html"))));
+    if (u.pathname.includes("/projects/")) {
+      // locked project files: always from the site (the app keeps its own copy once loaded)
+      e.respondWith(fetch(e.request, {cache: "no-cache"}).catch(() => new Response("", {status: 504})));
+      return;
+    }
+    // the app itself: open at once from the phone, fetch the newest copy in the background for next time
+    const key = u.origin + u.pathname;          // one copy per file, whatever ?v= the page asks with
+    e.respondWith(caches.open(APP).then(async c => {
+      const hit = await c.match(key) || (e.request.mode === "navigate" ? await c.match("./index.html") : null);
+      const before = hit ? hit.clone() : null;
+      const net = fetch(e.request, {cache: "no-cache"}).then(async r => {
+        if (r.ok) {
+          const old = before ? await before.text().catch(() => "") : "";
+          await c.put(key, r.clone());
+          if (hit && /app\.js|index\.html|\/$/.test(u.pathname + u.search) && old !== await r.clone().text()) {
+            (await self.clients.matchAll()).forEach(cl => cl.postMessage({type: "updated"}));
+          }
+        }
+        return r;
+      });
+      if (hit) { e.waitUntil(net.catch(() => {})); return hit; }
+      return net.catch(() => caches.match("./index.html"));
+    }));
   }
 });
 self.addEventListener("message", e => {

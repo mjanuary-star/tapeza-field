@@ -1,6 +1,6 @@
 /* Tapeza Field 1.0 – field companion for Tapeza. Works offline; records stay on the phone until sent. */
 {
-const VERSION = "1.6.2";
+const VERSION = "1.8.0";
 document.addEventListener("DOMContentLoaded", () => { const v = document.getElementById("appver"); if (v) v.textContent = VERSION; });
 setTimeout(() => { const v = document.getElementById("appver"); if (v) v.textContent = VERSION; }, 0);
 const $ = s => document.querySelector(s);
@@ -220,6 +220,45 @@ $("#b-layer").onclick = () => {
 $("#b-me").onclick = () => { if (S.me) { S.follow = true; map.setView([S.me.lat, S.me.lon], Math.max(map.getZoom(), 17)); } else { startGPS(); toast("Waiting for GPS…"); } };
 map.on("dragstart", () => S.follow = false);
 $("#b-add").onclick = () => pickNew();
+$("#fab").onclick = () => pickNew();
+function setBase(n) { if (!BASES[n] || n === baseName) return; map.removeLayer(BASES[baseName]); BASES[n].addTo(map); baseName = n; LS.set("base", n); }
+$("#b-layers").onclick = () => {
+  const ic = {Satellite: "🛰️", Topographic: "⛰️", Street: "🗺️", OpenStreetMap: "🗺️"};
+  const geoOn = S.proj ? (geoState().on || []).length : 0;
+  openSheet(`<h2 style="margin:0 0 6px">Map layers</h2>
+    <div class="mute" style="margin-bottom:4px">Background</div>
+    <div class="list">${Object.keys(BASES).map(n => `<div class="opt ${n === baseName ? "on" : ""}" data-base="${esc(n)}"><span class="ic">${ic[n] || "🗺️"}</span><b>${esc(n)}</b></div>`).join("")}</div>
+    <div class="mute" style="margin:12px 0 4px">On top</div>
+    <div class="list">
+      <div class="opt" id="ly-geo"><span class="ic">🪨</span><div class="grow"><b>Geology maps</b><div class="mute" style="font-size:13px">${geoOn ? geoOn + " switched on" : "off"} – choose maps, see-through</div></div><span class="mute">›</span></div>
+      <label class="opt"><span class="ic">〰️</span><div class="grow"><b>Structures</b><div class="mute" style="font-size:13px">shears, lineaments, contacts</div></div><input type="checkbox" id="ly-str" style="width:24px;height:24px" ${S.showStruct === false ? "" : "checked"}></label>
+    </div>`);
+  sheetin.querySelectorAll("[data-base]").forEach(o => o.onclick = () => { setBase(o.dataset.base); closeSheet(); toast("Background: " + o.dataset.base); });
+  $("#ly-geo").onclick = () => { closeSheet(); setTimeout(openGeology, 50); };
+  $("#ly-str").onchange = () => toggleStruct();
+};
+
+// ---- one tap to see and switch projects (title bar)
+async function openProjects() {
+  const ps = (await DB.all("projects")).sort((a, b) => a.id === (S.proj && S.proj.id) ? -1 : b.id === (S.proj && S.proj.id) ? 1 : String(a.name).localeCompare(b.name));
+  const all = await DB.all("records"), list = SYNC.list || LS.get("synclist", []);
+  const avail = list.filter(rp => !ps.some(p => p.remote && p.remote.id === rp.id || p.name === rp.title));
+  const row = p => `<div class="opt ${S.proj && p.id === S.proj.id ? "on" : ""}" data-sw="${esc(p.id)}"><div class="pill" style="background:${S.proj && p.id === S.proj.id ? "#1F3864" : "#9AA3B2"}">${esc((p.name || "P")[0])}</div>
+    <div class="grow"><b>${esc(p.name)}</b><div class="mute" style="font-size:13px">${p.field_only ? "field project" : p.targets.length + " targets"} · ${all.filter(r => r.project === p.id).length} records</div></div></div>`;
+  openSheet(`<h2 style="margin:0 0 8px">Projects</h2>
+    ${ps.length + avail.length > 6 ? '<input id="pq" placeholder="Search projects" style="margin-bottom:6px">' : ""}
+    <div class="list" id="pswl">${ps.map(row).join("") || '<p class="mute">No project on this phone yet.</p>'}</div>
+    ${avail.length ? `<div class="mute" style="margin:12px 0 4px">Ready to load from Tapeza</div><div class="list" id="pavl">${avail.map(rp => `<div class="opt" data-av="${esc(rp.id)}"><span class="ic">⬇️</span><div class="grow"><b>${esc(rp.title)}</b><div class="mute" style="font-size:13px">${rp.targets ?? "?"} targets · tap to load</div></div></div>`).join("")}</div>` : ""}
+    <div class="row" style="margin-top:12px"><button class="btn pri grow" id="pw-check">Check for new projects</button><button class="btn grow" id="pw-field">New field project</button></div>`);
+  sheetin.querySelectorAll("[data-sw]").forEach(o => o.onclick = async () => { closeSheet(); await setProject(o.dataset.sw); fitClaim(); show("map"); });
+  sheetin.querySelectorAll("[data-av]").forEach(o => o.onclick = async () => { o.querySelector(".mute").textContent = "loading…";
+    try { const P = await loadRemote(list.find(x => x.id === o.dataset.av), false); closeSheet(); } catch (e) { toast("Could not load: " + e.message); } });
+  $("#pw-check").onclick = () => { closeSheet(); show("send"); checkProjects(true); };
+  $("#pw-field").onclick = () => { closeSheet(); newFieldProject(); };
+  const q = $("#pq"); if (q) q.oninput = () => { const t = q.value.toLowerCase();
+    sheetin.querySelectorAll("[data-sw],[data-av]").forEach(o => o.style.display = o.textContent.toLowerCase().includes(t) ? "" : "none"); };
+}
+$("#ptitle").onclick = openProjects;
 
 // ------------------------------------------------------------------ GPS and compass
 let watch = null, meDot = null, meAcc = null;
@@ -298,7 +337,7 @@ function show(v) {
   $$("#nav button").forEach(b => b.classList.toggle("on", b.dataset.v === v));
   if (v === "map") setTimeout(() => map.invalidateSize(), 50);
   if (v === "targets") renderTargets();
-  if (v === "record") renderRecords();
+  if (v === "record") { renderTiles(); renderRecords(); }
   if (v === "send") renderSend();
 }
 $$("#nav button").forEach(b => b.onclick = () => show(b.dataset.v));
@@ -410,10 +449,20 @@ function renderRecords() {
 }
 $$("#rseg button").forEach(b => b.onclick = () => { $$("#rseg button").forEach(x => x.classList.toggle("on", x === b)); S.rseg = b.dataset.k; renderRecords(); });
 $$("[data-new]").forEach(b => b.onclick = () => openForm(b.dataset.new));
-function pickNew() {
-  openSheet(`<h2>Record here</h2><div class="grid2">${Object.entries(KIND).map(([k, v]) => `<button class="btn ${k === "check" || k === "sample" ? "pri" : ""}" data-k="${k}">${v[0]}</button>`).join("")}</div>`);
-  sheetin.querySelectorAll("[data-k]").forEach(b => b.onclick = () => openForm(b.dataset.k));
+// big tiles: what most people record first, with the target you are standing at offered at the top
+const TILES = [["sample", "🧪", "Sample", "rock, soil, channel"], ["measure", "📐", "Strike / dip", "vein, shear, contact"],
+  ["point", "📷", "Photo or note", "anything else here"], ["working", "⛏️", "Old working", "shaft, pit, trench"],
+  ["peg", "📍", "Peg / beacon", "claim corners, collars"], ["check", "🎯", "Target check", "choose a target"]];
+function tilesHTML() {
+  const nt = S.me ? nearestTarget(S.me.lat, S.me.lon, 150) : null;
+  const near = nt ? `<button class="tile main" data-k="check" data-t="${esc(nt[0])}"><span class="ic">🎯</span><span>Check target ${esc(nt[0])}<br><small>${fmtDist(nt[1])} from you – what is on the ground?</small></span></button>` : "";
+  const hint = !S.proj ? '<div class="hint">Load a project first (tap the title at the top).</div>'
+    : !S.me ? '<div class="hint">Waiting for GPS – records are placed where you stand.</div>' : (!nt ? '<div class="hint">No target within 150 m. Records are placed where you stand.</div>' : "");
+  return hint + `<div class="tiles">${near}${TILES.map(t => nt && t[0] === "check" ? [t[0], t[1], "Another target", "choose from the list"] : t).map(([k, ic, n, sub]) => `<button class="tile" data-k="${k}"><span class="ic">${ic}</span>${n}<small>${sub}</small></button>`).join("")}</div>`;
 }
+function wireTiles(el) { el.querySelectorAll("[data-k]").forEach(b => b.onclick = () => { if (!S.proj) { openProjects(); return; } openForm(b.dataset.k, null, b.dataset.t || null); }); }
+function pickNew() { openSheet(`<h2 style="margin:0 0 10px">Record here</h2>${tilesHTML()}`); wireTiles(sheetin); }
+function renderTiles() { const el = $("#rtiles"); if (!el) return; el.outerHTML = `<div id="rtiles">${tilesHTML()}</div>`; wireTiles($("#rtiles")); }
 
 function nearestTarget(lat, lon, max = 250) {
   if (!S.proj || lat == null) return null;
@@ -518,8 +567,12 @@ function targetSelect(v) {
 }
 
 let formKind = "", formTarget = "";
+function formPosLabel(r) {
+  const p = r && r.lat != null ? r : S.me; if (!p) return "waiting for GPS";
+  return `${p.acc != null ? "±" + Math.round(p.acc) + " m" : "set"} – tap for Average GPS`;
+}
 function openForm(kind, r = null, target = null, collar = null) {
-  if (!S.proj) { toast("Load a Phone_package.zip first (Send tab)"); show("send"); return; }
+  if (!S.proj) { toast("Choose a project first"); openProjects(); return; }
   r = r || {};
   const isNew = !r.id;
   if (!target && isNew && S.me) { const n = nearestTarget(S.me.lat, S.me.lon, kind === "check" ? 400 : 150); if (n) target = n[0]; }
@@ -527,14 +580,21 @@ function openForm(kind, r = null, target = null, collar = null) {
   formKind = kind; formTarget = target || "";
   let body = "";
   if (kind === "check") {
+    const cur = r.status || "Visited – inconclusive";
+    const SHORT = {"Visited – mineralised (hit)": ["✅", "Mineralised", "a hit"], "Visited – barren (miss)": ["❌", "Barren", "a miss"],
+      "Visited – inconclusive": ["❔", "Not sure", "inconclusive"], "Sampled – awaiting assays": ["🧪", "Sampled", "awaiting assays"],
+      "Dropped (access or permission)": ["🚫", "Could not get there", "access / permission"], "Not visited": ["⏸️", "Not visited", "yet"]};
     body = targetSelect(target) + `
-      <label class="f">What was found</label><select id="f-status">${opt(STATUS.map(s => s[0]), r.status || "Visited – inconclusive")}</select>
+      <label class="f">What did you find?</label><select id="f-status" hidden>${opt(STATUS.map(s => s[0]), cur)}</select>
+      <div class="tiles" id="f-stiles">${STATUS.map(s => s[0]).filter(k => k !== "Not visited").map(k => `<button type="button" class="tile ${k === cur ? "pick" : ""}" data-st="${esc(k)}" style="min-height:66px"><span class="ic" style="font-size:22px">${SHORT[k][0]}</span>${SHORT[k][1]}<small>${SHORT[k][2]}</small></button>`).join("")}</div>
+      __PHOTOS__
+      <details class="more"${r.rock || (r.alt || []).length || r.vein != null || r.sul != null ? " open" : ""}><summary>Rock, alteration, veining (for the geologist)</summary>
       <label class="f">Rock</label><select id="f-rock"><option value=""></option>${opt(ROCKS, r.rock)}</select>
       <label class="f">Alteration</label><div class="chips">${ALTS.map(a => `<label><input type="checkbox" value="${esc(a)}" ${(r.alt || []).includes(a) ? "checked" : ""}>${esc(a)}</label>`).join("")}</div>
       <div class="grid2"><div><label class="f">Quartz veining (%)</label><input id="f-vein" type="number" min="0" max="100" inputmode="decimal" value="${esc(r.vein ?? "")}"></div>
       <div><label class="f">Sulphides (%)</label><input id="f-sul" type="number" min="0" max="100" inputmode="decimal" value="${esc(r.sul ?? "")}"></div></div>
       <div class="chips" style="margin-top:8px"><label><input type="checkbox" id="f-old" ${r.oldwork ? "checked" : ""}>Old workings seen</label><label><input type="checkbox" id="f-out" ${r.outcrop ? "checked" : ""}>Outcrop</label></div>
-      <label class="f">Best assay (if known, e.g. Au ppb)</label><input id="f-assay" inputmode="decimal" value="${esc(r.assay ?? "")}">`;
+      <label class="f">Best assay (if known, e.g. Au ppb)</label><input id="f-assay" inputmode="decimal" value="${esc(r.assay ?? "")}"></details>`;
   } else if (kind === "sample") {
     body = `<div class="grid2"><div><label class="f">Sample number</label><input id="f-sid" value="${esc(r.sid || nextSampleId())}"></div>
       <div><label class="f">Type</label><select id="f-stype">${opt(SAMPLE_TYPES, r.stype || "Rock chip")}</select></div></div>` + targetSelect(target) + `
@@ -559,9 +619,14 @@ function openForm(kind, r = null, target = null, collar = null) {
   } else {
     body = `<label class="f">Name</label><input id="f-name" value="${esc(r.label || "")}" placeholder="e.g. outcrop, gossan, access track">`;
   }
-  openSheet(`<h2>${esc(KIND[kind][0])}${isNew ? "" : " – edit"}</h2>${posBlock(r)}${body}
-    <label class="f">Notes</label><textarea id="f-notes">${esc(r.notes || "")}</textarea>${photoBlock(r)}
-    <div class="row" style="margin-top:14px"><button class="btn pri grow" id="f-save">Save</button><button class="btn" id="f-cancel">Cancel</button>${isNew ? "" : '<button class="btn warn" id="f-del">Delete</button>'}</div>`);
+  const ph = photoBlock(r), hasP = body.includes("__PHOTOS__");
+  body = body.replace("__PHOTOS__", ph);
+  openSheet(`<h2>${esc(KIND[kind][0])}${isNew ? "" : " – edit"}</h2>${body}${hasP ? "" : ph}
+    <label class="f">Notes</label><textarea id="f-notes" placeholder="What you see, in your own words">${esc(r.notes || "")}</textarea>
+    <details class="more"${kind === "peg" || (!S.me && r.lat == null) ? " open" : ""}><summary>Position: ${formPosLabel(r)}</summary>${posBlock(r)}</details>
+    <div class="savebar"><button class="btn pri grow" id="f-save">Save</button><button class="btn" id="f-cancel">Cancel</button>${isNew ? "" : '<button class="btn warn" id="f-del">Delete</button>'}</div>`);
+  sheetin.querySelectorAll("[data-st]").forEach(b => b.onclick = () => { $("#f-status").value = b.dataset.st;
+    sheetin.querySelectorAll("[data-st]").forEach(x => x.classList.toggle("pick", x === b)); });
   wirePos(isNew ? null : r);
   wirePhotos(r);
   const sk = $("#f-strike"), dd = $("#f-ddir");
@@ -686,7 +751,10 @@ async function unlockTPZ(buf, pw) {
   return await crypto.subtle.decrypt({name: "AES-CTR", counter: iv, length: 128}, ek, ct);
 }
 async function fetchTPZ(name) {
-  const r = await fetch(new URL("projects/" + name, location.href), {cache: "no-cache"});
+  const ac = new AbortController(), t = setTimeout(() => ac.abort(), 20000);
+  let r; try { r = await fetch(new URL("projects/" + name, location.href), {cache: "no-cache", signal: ac.signal}); }
+  catch (e) { throw new Error(e.name === "AbortError" ? "the site is slow to answer – try again in a few minutes" : "no connection to the site"); }
+  finally { clearTimeout(t); }
   if (r.status === 404) return null;
   if (!r.ok) throw new Error("site not reachable (" + r.status + ")");
   return await r.arrayBuffer();
@@ -708,8 +776,11 @@ async function unlockKey(buf, keyB64) {
 async function checkProjects(manual) {
   if (SYNC.busy) return; if (!window.crypto || !crypto.subtle) { if (manual) toast("This browser cannot unlock projects – open the app from its https address"); return; }
   if (!navigator.onLine) { if (manual) toast("No signal – try again when online"); renderSync(); return; }
-  let pw = LS.get("syncpw", "");
-  if (!pw) { if (!manual) { renderSync(); return; } pw = (prompt("Enter your passphrase (from the administrator). It is asked once.") || "").trim(); if (!pw) return; }
+  let pw = LS.get("syncpw", ""); const dev = LS.get("devreq", null);
+  if (!pw && dev) return checkDevice(manual);
+  if (!pw) { if (!manual) { renderSync(); return; }
+    if (!confirm("Do you have a passphrase from the administrator?\n\nOK = type it now\nCancel = ask for access instead")) { askAccess(); return; }
+    pw = (prompt("Enter your passphrase (from the administrator). It is asked once.") || "").trim(); if (!pw) return; }
   SYNC.busy = true; $("#syncmsg").textContent = "Checking…";
   try {
     let code = LS.get("synccode", ""); if (!code || LS.get("syncpw", "") !== pw) code = await userCode(pw);
@@ -719,17 +790,108 @@ async function checkProjects(manual) {
       if (lb) { try { idx = JSON.parse(new TextDecoder().decode(await unlockTPZ(lb, pw))); idx.legacy = true; } catch (e) {} } }
     if (!idx) { LS.set("syncpw", ""); LS.set("synccode", "");
       $("#syncmsg").textContent = "Passphrase not recognised. Check it with the administrator, or it may have been changed. (A new person's list can take up to 10 minutes to appear.)"; return; }
-    LS.set("syncpw", pw); LS.set("synccode", code); LS.set("syncuser", idx.user || "");
+    LS.set("syncpw", pw); LS.set("synccode", code);
+    await useList(idx);
+  } catch (e) { $("#syncmsg").textContent = "Could not check: " + e.message; }
+  finally { SYNC.busy = false; renderSync(); }
+}
+// ---- people who asked for access from this phone: the phone keeps its own key; the administrator approves it on the laptop
+const unb64 = t => Uint8Array.from(atob(t), c => c.charCodeAt(0));
+async function sha256hex(u8) { return [...new Uint8Array(await crypto.subtle.digest("SHA-256", u8))].map(x => x.toString(16).padStart(2, "0")).join(""); }
+async function devFile(pubB64) { return "d-" + (await sha256hex(unb64(pubB64))).slice(0, 24) + ".tpz"; }
+async function devCode(pubB64) { const h = (await sha256hex(unb64(pubB64))).toUpperCase(); return h.slice(0, 3) + "-" + h.slice(3, 6); }
+async function unlockDevice(buf, jwk) {
+  const b = new Uint8Array(buf);
+  if (String.fromCharCode(...b.slice(0, 4)) !== "TPZ3") throw new Error("not a list for this phone");
+  const priv = await crypto.subtle.importKey("jwk", jwk, {name: "ECDH", namedCurve: "P-256"}, false, ["deriveBits"]);
+  const epk = await crypto.subtle.importKey("raw", b.slice(4, 69), {name: "ECDH", namedCurve: "P-256"}, false, []);
+  const shared = new Uint8Array(await crypto.subtle.deriveBits({name: "ECDH", public: epk}, priv, 256));
+  return await unlockKey(b.slice(69).buffer, b64(shared));
+}
+async function checkDevice(manual) {
+  const dev = LS.get("devreq", null); if (!dev) return;
+  SYNC.busy = true; if (manual) $("#syncmsg").textContent = "Checking…";
+  try {
+    const buf = await fetchTPZ(dev.file);
+    if (!buf) {
+      $("#syncmsg").innerHTML = dev.approved
+        ? "The administrator has removed this phone's access. Projects already on the phone are kept. Ask them if this is a mistake."
+        : `Waiting for the administrator to approve <b>${esc(dev.name)}</b> (request code <b>${esc(dev.code)}</b>). This phone checks by itself; once approved, your projects appear here. Not sent yet? <a href="#" id="resend">Send the request again</a>.`;
+      const r = $("#resend"); if (r) r.onclick = e => { e.preventDefault(); shareRequest(); };
+      if (dev.approved) { SYNC.list = []; LS.set("synclist", []); }
+      return;
+    }
+    const idx = JSON.parse(new TextDecoder().decode(await unlockDevice(buf, dev.jwk)));
+    if (!dev.approved) { dev.approved = nowStamp(); LS.set("devreq", dev); toast("Access approved – welcome, " + (idx.user || dev.name)); }
+    await useList(idx);
+  } catch (e) { $("#syncmsg").textContent = "Could not check: " + e.message; }
+  finally { SYNC.busy = false; renderSync(); }
+}
+function requestText(dev) {
+  const j = {v: 1, n: dev.name, c: dev.contact, k: dev.pub, t: dev.asked};
+  const t = btoa(unescape(encodeURIComponent(JSON.stringify(j)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return `Tapeza Field: ${dev.name} asks for access` + (dev.contact ? ` (${dev.contact})` : "") + `. Request code ${dev.code}.\n` +
+    `Administrator: in Tapeza on the laptop open Field › Phones › Phone users and projects › Approve an access request, and paste this whole message.\n\nTAPEZA-REQUEST:${t}`;
+}
+async function shareRequest() {
+  const dev = LS.get("devreq", null); if (!dev) return;
+  const text = requestText(dev);
+  try { if (navigator.share) { await navigator.share({title: "Tapeza Field access request", text}); return; } } catch (e) { if (e.name === "AbortError") return; }
+  try { await navigator.clipboard.writeText(text); toast("Request copied – paste it into WhatsApp, SMS or email to the administrator", 5000); }
+  catch (e) { prompt("Copy this and send it to the administrator:", text); }
+}
+function askAccess() {
+  if (!window.crypto || !crypto.subtle) { toast("Open the app from its https address to ask for access"); return; }
+  const dev = LS.get("devreq", null);
+  if (dev && !dev.approved) { openSheet(`<h2 style="margin:0 0 8px">Waiting for approval</h2>
+      <p>Your request as <b>${esc(dev.name)}</b> is with the administrator.</p>
+      <div class="card" style="text-align:center"><div class="mute">Request code</div><div class="big" style="letter-spacing:2px">${esc(dev.code)}</div></div>
+      <p class="mute" style="font-size:13px">If the administrator phones you, check they see the same code.</p>
+      <button class="btn pri" id="ar-send" style="width:100%">Send the request again</button>
+      <button class="btn" id="ar-cancel" style="width:100%;margin-top:8px">Cancel this request</button>`);
+    $("#ar-send").onclick = shareRequest;
+    $("#ar-cancel").onclick = () => { if (!confirm("Cancel the request? You can ask again later.")) return; LS.set("devreq", null); closeSheet(); renderSync(); };
+    return; }
+  openSheet(`<h2 style="margin:0 0 8px">Ask for access</h2>
+    <p class="mute" style="margin-top:0">The administrator approves you on the laptop and chooses which projects you see. No passphrase needed: this phone gets its own key.</p>
+    <label class="f" for="ar-name">Your name</label><input id="ar-name" value="${esc(settings.name || "")}" placeholder="e.g. Tich Mukhuhlani" autocomplete="name">
+    <label class="f" for="ar-contact">Phone number or email</label><input id="ar-contact" placeholder="so the administrator knows it is you" autocomplete="tel">
+    <button class="btn pri" id="ar-go" style="width:100%;margin-top:12px">Send request to the administrator</button>
+    <p class="mute" style="font-size:13px">You choose how to send it (WhatsApp, SMS, email). Your projects appear here once approved.</p>`);
+  $("#ar-go").onclick = async () => {
+    const name = $("#ar-name").value.trim(), contact = $("#ar-contact").value.trim();
+    if (name.length < 2) { toast("Type your name"); return; }
+    try {
+      const kp = await crypto.subtle.generateKey({name: "ECDH", namedCurve: "P-256"}, true, ["deriveBits"]);
+      const pub = b64(new Uint8Array(await crypto.subtle.exportKey("raw", kp.publicKey)));
+      const d = {name, contact, pub, jwk: await crypto.subtle.exportKey("jwk", kp.privateKey), asked: nowStamp(), file: await devFile(pub), code: await devCode(pub)};
+      LS.set("devreq", d); LS.set("syncpw", ""); LS.set("synccode", "");
+      if (!settings.name) { settings.name = name; saveSettings(); }
+      closeSheet(); renderSync(); await shareRequest(); askAccess(); checkDevice(false);
+    } catch (e) { toast("Could not make the request: " + e.message); }
+  };
+}
+setInterval(() => { const d = LS.get("devreq", null); if (d && !d.approved && navigator.onLine && document.visibilityState === "visible") checkDevice(false); }, 60000);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && navigator.onLine) checkProjects(false); });
+
+// load every project on the list by itself: on by default for the administrator's phone, a switch for everyone
+function autoLoad(idx) { const v = LS.get("autoload", null); return v === null ? (idx && idx.uid || "admin") === "admin" : !!v; }
+async function useList(idx) {
+    LS.set("syncuid", idx.uid || "admin");
+    LS.set("syncuser", idx.user || "");
     LS.set("inbox", idx.inbox ? Object.assign({uid: idx.uid || "admin"}, idx.inbox) : null); renderUp();
     if (Object.keys(LS.get("dirty", {})).length) setTimeout(() => sendToLaptop(false), 500);
     SYNC.list = idx.projects || []; LS.set("synclist", SYNC.list); LS.set("synced", nowStamp());
     const ps = await DB.all("projects"); let n = 0;
+    const auto = autoLoad(idx); let k = 0, a = 0;
     for (const rp of SYNC.list) { const lp = ps.find(p => p.remote && p.remote.id === rp.id || p.name === rp.title);
-      if (lp && (!lp.remote || lp.remote.updated !== rp.updated || lp.remote.code !== rp.code)) { try { if (await loadRemote(rp, true)) n++; } catch (e) {} } }
-    $("#syncmsg").textContent = `${idx.user ? "Signed in as " + idx.user + ". " : ""}Checked ${nowStamp().slice(11, 16)}: ${SYNC.list.length} project(s) for you` + (n ? `, ${n} updated on this phone.` : ".");
-    if (n) toast(`${n} project(s) updated from Tapeza`);
-  } catch (e) { $("#syncmsg").textContent = "Could not check: " + e.message; }
-  finally { SYNC.busy = false; renderSync(); }
+      if (lp && (!lp.remote || lp.remote.updated !== rp.updated || lp.remote.code !== rp.code)) { try { if (await loadRemote(rp, true)) n++; } catch (e) {} }
+      else if (!lp && auto) { k++; $("#syncmsg").textContent = `Loading new projects ${k}… (${rp.title})`;
+        try { if (await loadRemote(rp, true)) a++; } catch (e) {} } }
+    if (a && !S.proj) { const first = (await DB.all("projects"))[0]; if (first) { await setProject(first.id); fitClaim(); } }
+    $("#syncmsg").textContent = `${idx.user ? "Signed in as " + idx.user + ". " : ""}Checked ${nowStamp().slice(11, 16)}: ${SYNC.list.length} project(s) for you` +
+      (n ? `, ${n} updated` : "") + (a ? `, ${a} new loaded` : "") + (n || a ? " on this phone." : ".");
+    if (n || a) toast([a && `${a} new project(s) loaded`, n && `${n} updated`].filter(Boolean).join(", ") + " from Tapeza");
 }
 async function loadRemote(rp, quiet) {
   const b = await fetchTPZ(rp.code + ".tpz");
@@ -781,7 +943,7 @@ function openGeology() {
   openSheet(`<h2 style="margin:0 0 8px">Geology</h2><div id="geolist" class="list"></div>
     <label class="f" for="geoop">See-through</label><input type="range" id="geoop" min="0.15" max="0.95" step="0.05" value="${st.op ?? 0.5}" style="width:100%">
     <label class="btn" style="width:100%;margin-top:10px">Add a map from this phone (KML, KMZ, GeoJSON)<input type="file" id="geofile" accept=".kml,.kmz,.geojson,.json,application/vnd.google-earth.kmz,application/vnd.google-earth.kml+xml" hidden></label>
-    <p class="mute" style="font-size:13px">A scanned map lined up in Google Earth (Add › Image overlay, saved as KMZ) shows as a picture. Maps from the laptop: "Tapeza - Add a map to the phone". The Macrostrat map is kept for offline use by Send › Map for offline use while it is switched on.</p>`);
+    <p class="mute" style="font-size:13px">A scanned map lined up in Google Earth (Add › Image overlay, saved as KMZ) shows as a picture. Maps from the laptop: "Tapeza - Add a map to the phone". The Macrostrat map is kept for offline use by More › Map for offline use while it is switched on.</p>`);
   renderGeoSheet();
   $("#geoop").oninput = e => { const s2 = geoState(); s2.op = +e.target.value; LS.set("geo_" + S.proj.id, s2); drawGeology(); };
   $("#geofile").onchange = async e => { const f = e.target.files[0]; e.target.value = ""; if (!f) return;
@@ -884,12 +1046,17 @@ $("#b-up").onclick = () => sendToLaptop(true);
 $("#b-fieldproj").onclick = newFieldProject;
 $("#w-field").onclick = newFieldProject;
 window.addEventListener("online", () => sendToLaptop(false));
+if (navigator.serviceWorker) navigator.serviceWorker.addEventListener("message", e => {
+  if (e.data && e.data.type === "updated" && !S.updNote) { S.updNote = true; toast("A newer version of Tapeza Field is ready – close and reopen the app to use it", 6000); } });
 
 async function renderSync() {
   const el = $("#rplist"); if (!el) return;
   const list = SYNC.list || LS.get("synclist", []), ps = await DB.all("projects");
-  if (!LS.get("syncpw", "")) { el.innerHTML = '<p class="mute">Tap <b>Check for projects</b> and enter the passphrase the administrator gave you. It is asked once; you then see the projects assigned to you.</p>'; return; }
+  const dv = LS.get("devreq", null); $("#b-ask").style.display = (LS.get("syncpw", "") || (dv && dv.approved)) ? "none" : "";
+  if (!LS.get("syncpw", "") && !(dv && dv.approved)) { el.innerHTML = dv ? "" : '<p class="mute">New here? Tap <b>Ask for access</b>: the administrator approves you on the laptop and your projects appear by themselves. Have a passphrase? Tap <b>Check for projects</b>.</p>'; return; }
   const shared = new Set(list.map(rp => rp.id));
+  const al = $("#autoload"); if (al) { al.checked = autoLoad({uid: LS.get("syncuid", "admin")});
+    al.onchange = () => { LS.set("autoload", al.checked); if (al.checked) checkProjects(true); }; }
   const gone = ps.filter(p => p.remote && !shared.has(p.remote.id));
   el.innerHTML = list.map(rp => { const lp = ps.find(p => p.remote && p.remote.id === rp.id || p.name === rp.title);
     const st = !lp ? "new" : (lp.remote && lp.remote.updated === rp.updated && lp.remote.code === rp.code ? "on phone" : "update");
@@ -903,14 +1070,18 @@ async function renderSync() {
 $("#b-sync").onclick = () => checkProjects(true);
 $("#w-check").onclick = () => { show("send"); checkProjects(true); };
 $("#w-file").onclick = () => $("#pkg").click();
-$("#b-syncpw").onclick = () => { LS.set("syncpw", ""); LS.set("synccode", ""); LS.set("synclist", []); SYNC.list = null; renderSync(); checkProjects(true); };
+$("#b-syncpw").onclick = () => { const dv = LS.get("devreq", null);
+  if (dv && !confirm(dv.approved ? `This phone is signed in as ${dv.name}. Sign out? You would have to ask for access again.` : "Cancel your access request?")) return;
+  LS.set("devreq", null); LS.set("syncpw", ""); LS.set("synccode", ""); LS.set("synclist", []); LS.set("inbox", null); SYNC.list = null; renderSync(); checkProjects(true); };
+$("#b-ask").onclick = askAccess;
+$("#w-ask").onclick = () => { show("send"); askAccess(); };
 window.addEventListener("online", () => checkProjects(false));
 $("#pkg").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) importPackage(f); };
 
 async function setProject(id) {
   S.proj = id ? await DB.get("projects", id) : null; LS.set("project", id);
   $("#welcome").hidden = !!S.proj;
-  $("#ptitle").innerHTML = S.proj ? `${esc(S.proj.name)}<small>${S.proj.targets.length} targets · ${S.proj.collars.length} collars · UTM ${S.proj.zone}${S.proj.south ? "S" : "N"}</small>` : "Tapeza Field<small>No project loaded</small>";
+  $("#ptitle").innerHTML = S.proj ? `${esc(S.proj.name)}<span class="chev">▾ switch</span><small>${S.proj.targets.length} targets · ${S.proj.collars.length} collars · UTM ${S.proj.zone}${S.proj.south ? "S" : "N"}</small>` : 'Tapeza Field<span class="chev">▾ projects</span><small>No project loaded – tap here</small>';
   S.target = null; $("#navbox").classList.remove("on");
   await loadRecords();
 }

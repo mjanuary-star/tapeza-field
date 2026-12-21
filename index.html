@@ -74,6 +74,26 @@ textarea{min-height:80px;resize:vertical}
 #mapbtns button.rec{background:var(--navy);color:#fff}
 #mapbtns button.off{opacity:.5}
 #welcome[hidden]{display:none}
+#ptitle{cursor:pointer}
+#ptitle .chev{display:inline-block;margin-left:6px;font-size:13px;opacity:.85;background:rgba(255,255,255,.18);border-radius:6px;padding:0 6px;vertical-align:2px}
+#fab{position:absolute;left:50%;transform:translateX(-50%);bottom:18px;z-index:900;min-height:56px;padding:0 26px;border-radius:28px;border:0;background:var(--navy);color:#fff;
+  font-size:17px;font-weight:700;box-shadow:0 4px 16px rgba(0,0,0,.35);display:flex;align-items:center;gap:8px}
+#fab svg{width:22px;height:22px}
+#navbox.on~#fab{display:none}
+.tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.tile{border:1px solid var(--line);background:var(--card);border-radius:14px;min-height:84px;padding:10px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-weight:650;font-size:15px;text-align:center}
+.tile .ic{font-size:28px;line-height:1}
+.tile small{font-weight:400;color:var(--mute);font-size:12px}
+.tile.main{grid-column:1/-1;background:var(--navy);color:#fff;border-color:var(--navy);min-height:72px;flex-direction:row;gap:12px}
+.tile.main small{color:#dfe6f3}
+.tile.pick{border:2px solid var(--navy);background:#E8EEF8}
+@media (prefers-color-scheme:dark){.tile.pick{background:#24365C;border-color:var(--gold)}}
+.savebar{position:sticky;bottom:calc(-18px - var(--safe-b));margin:14px -14px calc(-18px - var(--safe-b));padding:10px 14px calc(10px + var(--safe-b));background:var(--bg);border-top:1px solid var(--line);display:flex;gap:8px}
+.hint{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:9px 12px;margin-bottom:10px;font-size:14px}
+.opt{display:flex;align-items:center;gap:12px;padding:12px 4px;border-bottom:1px solid var(--line);cursor:pointer}
+.opt:last-child{border-bottom:0}
+.opt .ic{font-size:22px;width:30px;text-align:center}
+.opt.on b::after{content:" ✓";color:var(--hit)}
 #welcome{position:absolute;left:12px;right:84px;top:150px;z-index:950;box-shadow:0 4px 18px rgba(0,0,0,.25)}
 #sheet .x{position:sticky;top:0;float:right;margin:-4px -4px 0 0;width:40px;height:40px;border-radius:50%;border:1px solid var(--line);background:var(--card);font-size:18px;color:var(--ink);z-index:2}
 details.more{margin-top:12px;border-top:1px solid var(--line);padding-top:8px}
@@ -100,7 +120,7 @@ details.more summary{font-weight:650;color:var(--navy);padding:6px 0;cursor:poin
 </head>
 <body>
 <header id="top">
-  <h1 id="ptitle">Tapeza Field<small>No project loaded</small></h1>
+  <h1 id="ptitle" role="button" aria-label="Switch project">Tapeza Field<small>No project loaded</small></h1>
   <div id="gps"><span class="dot" id="gdot"></span><b id="gacc">GPS off</b><br><span id="gxy"></span></div>
 </header>
 
@@ -110,6 +130,9 @@ details.more summary{font-weight:650;color:var(--navy);padding:6px 0;cursor:poin
   <div id="mapbtns">
     <button id="b-me" aria-label="Go to my position"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="#1E88E5"/><circle cx="12" cy="12" r="8" fill="none" stroke="#1E88E5" stroke-width="2"/></svg><span>Me</span></button>
     <button id="b-claim" aria-label="Show the claim"><svg viewBox="0 0 24 24"><path d="M4 7l6-3 10 4-2 11-12-2z" fill="none" stroke="#C00000" stroke-width="2.2"/></svg><span>Claim</span></button>
+    <button id="b-layers" aria-label="Map layers"><svg viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5z M3 13l9 5 9-5" fill="none" stroke="#1F3864" stroke-width="2"/></svg><span>Layers</span></button>
+  </div>
+  <div id="oldbtns" hidden>
     <button id="b-layer" aria-label="Change base map"><svg viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5z M3 13l9 5 9-5" fill="none" stroke="#1F3864" stroke-width="2"/></svg><span>Base map</span></button>
     <button id="b-geo" aria-label="Geological maps"><svg viewBox="0 0 24 24"><path d="M3 17c4-6 6-6 9-2s5 4 9-3" fill="none" stroke="#2E7D32" stroke-width="2.2"/><path d="M3 21h18M3 11c4-5 7-5 10-1" fill="none" stroke="#8D6E63" stroke-width="2"/></svg><span>Geology</span></button>
     <button id="b-lines" aria-label="Show or hide structures"><svg viewBox="0 0 24 24"><path d="M3 18L21 6M3 10l8 10" fill="none" stroke="#7B1FA2" stroke-width="2.2" stroke-dasharray="4 2"/></svg><span>Structures</span></button>
@@ -118,10 +141,11 @@ details.more summary{font-weight:650;color:var(--navy);padding:6px 0;cursor:poin
   <div id="welcome" class="card" hidden>
     <h2 style="margin-top:0">Welcome to Tapeza Field</h2>
     <p style="margin:0 0 10px">No project on this phone yet. Projects sent from Tapeza on the laptop load here.</p>
-    <button class="btn pri" id="w-check" style="width:100%">Check for projects</button>
+    <button class="btn pri" id="w-ask" style="width:100%">Ask for access (new user)</button>
+    <button class="btn" id="w-check" style="width:100%;margin-top:8px">Check for projects (I have a passphrase)</button>
     <button class="btn" id="w-field" style="width:100%;margin-top:8px">Start a field project (collect first)</button>
     <button class="btn" id="w-file" style="width:100%;margin-top:8px">Load a Phone_package.zip file</button>
-    <p class="mute" style="margin:8px 0 0;font-size:13px">The first check asks for the passphrase the administrator gave you.</p>
+    <p class="mute" style="margin:8px 0 0;font-size:13px">New people ask for access; the administrator approves it on the laptop and chooses your projects.</p>
   </div>
   <div id="navbox">
     <svg id="arrow" viewBox="0 0 100 100"><circle cx="50" cy="50" r="46" fill="none" stroke="var(--line)" stroke-width="4"/><g id="arrg"><path d="M50 10 L70 62 L50 52 L30 62 Z" fill="#D7263D"/></g><text x="50" y="94" text-anchor="middle" font-size="11" fill="var(--mute)" id="hdgtxt"></text></svg>
@@ -132,6 +156,7 @@ details.more summary{font-weight:650;color:var(--navy);padding:6px 0;cursor:poin
       <div class="row" style="margin-top:6px"><button class="btn sm pri" id="nav-rec">Record</button><button class="btn sm" id="nav-info">Details</button><button class="btn sm" id="nav-stop">Stop</button></div>
     </div>
   </div>
+  <button id="fab" aria-label="Record here"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="#fff" stroke-width="2.8"/></svg>Record here</button>
 </section>
 
 <section class="view" id="v-targets">
@@ -142,16 +167,9 @@ details.more summary{font-weight:650;color:var(--navy);padding:6px 0;cursor:poin
 
 <section class="view" id="v-record">
   <div class="card">
-    <h2>Record in the field</h2>
+    <h2>What did you find?</h2>
     <p class="mute" style="margin:0 0 10px">Each record takes your GPS position. Stand on the spot, wait for good accuracy, or use <b>Average GPS</b> for beacons and collars.</p>
-    <div class="grid2">
-      <button class="btn pri" data-new="check">Target check</button>
-      <button class="btn pri" data-new="sample">Sample</button>
-      <button class="btn" data-new="measure">Strike / dip</button>
-      <button class="btn" data-new="working">Old working</button>
-      <button class="btn" data-new="peg">Peg / beacon</button>
-      <button class="btn" data-new="point">Other point</button>
-    </div>
+    <div class="tiles" id="rtiles"></div>
   </div>
   <div class="card"><h2 style="display:flex;justify-content:space-between"><span>Recorded</span><span class="mute" id="rcount"></span></h2>
     <div class="seg" id="rseg" style="margin-bottom:6px"><button data-k="" class="on">All</button><button data-k="check">Checks</button><button data-k="sample">Samples</button><button data-k="pt">Points</button></div>
@@ -163,6 +181,8 @@ details.more summary{font-weight:650;color:var(--navy);padding:6px 0;cursor:poin
     <h2>Projects</h2>
     <p class="mute" style="margin-top:0">Projects sent by Tapeza appear here by themselves when you have signal; projects already on the phone are kept up to date.</p>
     <div class="row"><button class="btn pri grow" id="b-sync">Check for projects</button><button class="btn sm" id="b-syncpw">Switch user</button></div>
+    <button class="btn" id="b-ask" style="width:100%;margin-top:8px">Ask for access (new user)</button>
+    <label class="row" style="gap:8px;margin-top:8px;align-items:center"><input type="checkbox" id="autoload" style="width:22px;height:22px"><span>Load all my projects automatically (new ones too)</span></label>
     <p class="mute" id="syncmsg" style="margin:6px 0 0"></p>
     <div class="list" id="rplist" style="margin-top:8px"></div>
     <h2 style="margin-top:14px">On this phone</h2>
@@ -171,7 +191,7 @@ details.more summary{font-weight:650;color:var(--navy);padding:6px 0;cursor:poin
     <div class="list" id="plist" style="margin-top:8px"></div>
   </div>
   <div class="card">
-    <h2>Send to Tapeza</h2>
+    <h2>Send my records to the laptop</h2>
     <p id="upmsg" style="margin:0 0 8px"></p>
     <button class="btn pri" id="b-up" style="width:100%;margin-bottom:10px" hidden>Send to the laptop now</button>
     <p class="mute" style="margin-top:0">Makes one ZIP for the desktop: target field status, hits and misses for learning, strike and dip for the drill design, samples, old workings and pegs for the drill checks, all points and photos. In Tapeza: <b>Field › Import phone field data…</b></p>
@@ -179,6 +199,10 @@ details.more summary{font-weight:650;color:var(--navy);padding:6px 0;cursor:poin
     <div class="row"><button class="btn grow" id="b-share">Share ZIP (WhatsApp, email…)</button><button class="btn grow" id="b-save">Save ZIP</button></div>
     <p class="mute" id="sendmsg" style="margin-bottom:0"></p>
   </div>
+</section>
+
+<section class="view" id="v-help">
+  <div class="card" style="text-align:center"><b>Tapeza Field <span id="appver"></span></b><div class="mute" style="font-size:13px">If this is not the latest version, close the app fully and open it again with signal.</div></div>
   <div class="card">
     <h2>Map for offline use</h2>
     <p class="mute" style="margin-top:0">Saves satellite and topographic map tiles around the claim while you have signal.</p>
@@ -192,21 +216,17 @@ details.more summary{font-weight:650;color:var(--navy);padding:6px 0;cursor:poin
     <label class="f">Coordinates shown</label><select id="s-coord"><option value="utm">UTM (easting, northing)</option><option value="ll">Latitude, longitude</option></select>
     <label class="f">GPS averaging time (seconds)</label><input id="s-avg" type="number" min="5" max="120" value="20">
     <div class="row" style="margin-top:12px"><button class="btn" id="b-compass">Turn on compass</button><button class="btn" id="b-install" hidden>Install app</button></div>
-    <p class="mute" style="margin-bottom:0">Tapeza Field 1.0 · records stay on this phone until you send them. Install: Android Chrome menu › <b>Add to Home screen</b>; iPhone Safari › Share › <b>Add to Home Screen</b>.</p>
+    <p class="mute" style="margin-bottom:0">Records stay on this phone until you send them. Install: Android Chrome menu › <b>Add to Home screen</b>; iPhone Safari › Share › <b>Add to Home Screen</b>.</p>
   </div>
-</section>
-
-<section class="view" id="v-help">
-  <div class="card" style="text-align:center"><b>Tapeza Field <span id="appver"></span></b><div class="mute" style="font-size:13px">If this is not the latest version, close the app fully and open it again with signal.</div></div>
   <div class="card"><h2>How to use Tapeza Field</h2>
   <ol style="padding-left:20px;margin:0">
   <li>In Tapeza on the computer, finish a run. With phone sync on, it is sent to the phones by itself (locked with your passphrase).</li>
-  <li>Here: <b>Send › Check for projects</b> (asks for the passphrase once) and tap <b>Load</b>. The claim, targets, drill collars, pegging beacons and nearby mines appear on the map. Without phone sync, send <b>exports\Phone_package.zip</b> by WhatsApp or email and use <b>Load a Phone_package.zip file</b>.</li>
+  <li>Here: <b>Projects › Check for projects</b> (asks for the passphrase once) and tap <b>Load</b>. The claim, targets, drill collars, pegging beacons and nearby mines appear on the map. Without phone sync, send <b>exports\Phone_package.zip</b> by WhatsApp or email and use <b>Load a Phone_package.zip file</b>.</li>
   <li>While you have signal, <b>Save map tiles</b> so the map works without signal.</li>
   <li><b>Targets</b>: tap one, then <b>Go</b>. The arrow points to it (turn the compass on) with the distance.</li>
   <li>At the target: <b>Record › Target check</b> – status, rock, alteration, veins, notes, photos, strike and dip.</li>
   <li>Log <b>samples</b>, <b>old workings</b> and <b>pegs / beacons</b>; use <b>Average GPS</b> for beacons and collars.</li>
-  <li>Back in signal: <b>Send › Share ZIP</b> to yourself, then in Tapeza <b>Field › Import phone field data…</b> Tapeza learns from the hits and misses, uses the strike and dip in the drill design, and checks new holes against workings and pegs.</li></ol>
+  <li>Back in signal: <b>Projects › Share ZIP</b> to yourself, then in Tapeza <b>Field › Import phone field data…</b> Tapeza learns from the hits and misses, uses the strike and dip in the drill design, and checks new holes against workings and pegs.</li></ol>
   </div>
   <div class="card"><h2>Status meanings</h2><div class="list" id="stlegend"></div></div>
 </section>
@@ -216,8 +236,8 @@ details.more summary{font-weight:650;color:var(--navy);padding:6px 0;cursor:poin
   <button data-v="map" class="on"><svg viewBox="0 0 24 24"><path d="M9 4L3 6v14l6-2 6 2 6-2V4l-6 2z M9 4v14 M15 6v14" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>Map</button>
   <button data-v="targets"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>Targets</button>
   <button data-v="record"><svg viewBox="0 0 24 24"><path d="M5 19l1-4L16 5l3 3L9 18z M14 7l3 3" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>Record</button>
-  <button data-v="send"><svg viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-2-6z" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>Send</button>
-  <button data-v="help"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M9.5 9.5a2.5 2.5 0 115 0c0 2-2.5 2-2.5 4M12 17h.01" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>Help</button>
+  <button data-v="send"><svg viewBox="0 0 24 24"><path d="M3 7h7l2 2h9v10H3z" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>Projects</button>
+  <button data-v="help"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="2" fill="currentColor"/><circle cx="12" cy="12" r="2" fill="currentColor"/><circle cx="19" cy="12" r="2" fill="currentColor"/></svg>More</button>
 </nav>
 
 <div id="sheet"><div class="in" id="sheetin"></div></div>
@@ -225,6 +245,6 @@ details.more summary{font-weight:650;color:var(--navy);padding:6px 0;cursor:poin
 
 <script src="vendor/leaflet.js"></script>
 <script src="vendor/jszip.min.js"></script>
-<script src="app.js?v=1.6.2"></script>
+<script src="app.js?v=1.8.0"></script>
 </body>
 </html>
