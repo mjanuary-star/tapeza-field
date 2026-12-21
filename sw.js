@@ -1,5 +1,5 @@
 /* Tapeza Field service worker: the app works offline; map tiles you have viewed or saved stay available. */
-const APP = "tapeza-field-v1.6.1";
+const APP = "tapeza-field-v1.6.2";
 const TILES = "tapeza-tiles-v1";
 const FILES = ["./", "./index.html", "./app.js", "./manifest.webmanifest", "./vendor/leaflet.js", "./vendor/leaflet.css",
   "./vendor/jszip.min.js", "./icon-192.png", "./icon-512.png", "./icon-maskable-512.png", "./apple-touch-icon.png"];
@@ -32,10 +32,10 @@ self.addEventListener("fetch", e => {
   }
   if (u.origin === location.origin) {
     // the app itself: network first so updates arrive, the saved copy when offline
-    e.respondWith(fetch(e.request).then(r => {
+    e.respondWith(fetch(e.request, {cache: "no-cache"}).then(r => {
       if (r.ok) caches.open(APP).then(c => c.put(e.request, r.clone()));
       return r;
-    }).catch(() => caches.match(e.request).then(r => r || caches.match("./index.html"))));
+    }).catch(() => caches.match(e.request, {ignoreSearch: true}).then(r => r || caches.match("./index.html"))));
   }
 });
 self.addEventListener("message", e => {
