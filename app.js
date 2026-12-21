@@ -1,0 +1,738 @@
+/* Tapeza Field 1.0 – field companion for Tapeza. Works offline; records stay on the phone until sent. */
+{
+const VERSION = "1.2.0";
+const $ = s => document.querySelector(s);
+const $$ = s => [...document.querySelectorAll(s)];
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const STATUS = [["Not visited", "", "#9AA3B2"], ["Visited – mineralised (hit)", "hit", "#00A651"],
+  ["Visited – barren (miss)", "miss", "#222222"], ["Visited – inconclusive", "", "#FFB300"],
+  ["Sampled – awaiting assays", "", "#1E88E5"], ["Dropped (access or permission)", "", "#8D6E63"]];
+const PCOL = {1: "#D7263D", 2: "#F28C28", 3: "#F2D02B"};
+const KIND = {check: ["Target check", "#1F3864"], sample: ["Sample", "#7B1FA2"], measure: ["Strike / dip", "#00838F"],
+  working: ["Old working", "#8D6E63"], peg: ["Peg / beacon", "#C00000"], point: ["Point", "#546E7A"]};
+const ROCKS = ["Granite / gneiss", "Greenstone – basalt / metavolcanic", "Ultramafic / serpentinite", "Banded iron formation (BIF)",
+  "Schist / phyllite", "Quartz vein", "Shear zone", "Dolerite / gabbro", "Pegmatite", "Sediment / Karoo", "Laterite / ferricrete",
+  "Soil cover – no outcrop", "Other"];
+const ALTS = ["Silica", "Sericite", "Chlorite", "Carbonate", "Iron oxide / gossan", "Kaolin / clay", "Talc", "Tourmaline", "Epidote"];
+const SAMPLE_TYPES = ["Rock chip", "Grab", "Soil", "Channel", "Trench", "Stream sediment", "Pan concentrate", "Dump"];
+const MEAS_TYPES = ["Vein", "Shear", "Contact", "Foliation", "Fault", "Banding / bedding", "Joint"];
+const WORK_TYPES = ["Shaft", "Adit", "Pit / costean", "Trench", "Dump", "Stope / open working", "Drill hole (as found)", "Mill / plant site"];
+const PEG_TYPES = ["Claim beacon", "Block corner peg", "Discovery peg", "Drill collar peg", "Trench end peg", "Neighbouring beacon"];
+
+// ------------------------------------------------------------------ small helpers
+const toastEl = $("#toast");
+let toastT;
+function toast(m, ms = 2600) { toastEl.textContent = m; toastEl.style.display = "block"; clearTimeout(toastT); toastT = setTimeout(() => toastEl.style.display = "none", ms); }
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+const nowStamp = () => { const d = new Date(); return `${today()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
+const LS = {get(k, d) { try { const v = localStorage.getItem("tf_" + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem("tf_" + k, JSON.stringify(v)); } catch (e) {} }};
+function fmtDist(m) { return m == null ? "–" : m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(m < 10000 ? 2 : 1)} km`; }
+const COMP = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"];
+const compass = a => COMP[Math.round(((a % 360) + 360) % 360 / 22.5) % 16];
+
+// ------------------------------------------------------------------ UTM (WGS84)
+const A = 6378137, F = 1 / 298.257223563, K0 = 0.9996, E2 = F * (2 - F), EP2 = E2 / (1 - E2);
+function ll2utm(lat, lon, zone) {
+  zone = zone || Math.floor((lon + 180) / 6) + 1;
+  const l0 = ((zone - 1) * 6 - 180 + 3) * Math.PI / 180, p = lat * Math.PI / 180, l = lon * Math.PI / 180;
+  const N = A / Math.sqrt(1 - E2 * Math.sin(p) ** 2), T = Math.tan(p) ** 2, C = EP2 * Math.cos(p) ** 2, Aa = Math.cos(p) * (l - l0);
+  const M = A * ((1 - E2 / 4 - 3 * E2 ** 2 / 64 - 5 * E2 ** 3 / 256) * p - (3 * E2 / 8 + 3 * E2 ** 2 / 32 + 45 * E2 ** 3 / 1024) * Math.sin(2 * p)
+    + (15 * E2 ** 2 / 256 + 45 * E2 ** 3 / 1024) * Math.sin(4 * p) - (35 * E2 ** 3 / 3072) * Math.sin(6 * p));
+  const x = K0 * N * (Aa + (1 - T + C) * Aa ** 3 / 6 + (5 - 18 * T + T ** 2 + 72 * C - 58 * EP2) * Aa ** 5 / 120) + 500000;
+  let y = K0 * (M + N * Math.tan(p) * (Aa ** 2 / 2 + (5 - T + 9 * C + 4 * C ** 2) * Aa ** 4 / 24 + (61 - 58 * T + T ** 2 + 600 * C - 330 * EP2) * Aa ** 6 / 720));
+  if (lat < 0) y += 10000000;
+  return [x, y, zone];
+}
+function utm2ll(x, y, zone, south) {
+  const e1 = (1 - Math.sqrt(1 - E2)) / (1 + Math.sqrt(1 - E2));
+  x -= 500000; if (south) y -= 10000000;
+  const M = y / K0, mu = M / (A * (1 - E2 / 4 - 3 * E2 ** 2 / 64 - 5 * E2 ** 3 / 256));
+  const p1 = mu + (3 * e1 / 2 - 27 * e1 ** 3 / 32) * Math.sin(2 * mu) + (21 * e1 ** 2 / 16 - 55 * e1 ** 4 / 32) * Math.sin(4 * mu)
+    + (151 * e1 ** 3 / 96) * Math.sin(6 * mu) + (1097 * e1 ** 4 / 512) * Math.sin(8 * mu);
+  const N1 = A / Math.sqrt(1 - E2 * Math.sin(p1) ** 2), T1 = Math.tan(p1) ** 2, C1 = EP2 * Math.cos(p1) ** 2;
+  const R1 = A * (1 - E2) / (1 - E2 * Math.sin(p1) ** 2) ** 1.5, D = x / (N1 * K0);
+  const lat = p1 - (N1 * Math.tan(p1) / R1) * (D ** 2 / 2 - (5 + 3 * T1 + 10 * C1 - 4 * C1 ** 2 - 9 * EP2) * D ** 4 / 24
+    + (61 + 90 * T1 + 298 * C1 + 45 * T1 ** 2 - 252 * EP2 - 3 * C1 ** 2) * D ** 6 / 720);
+  const lon = (D - (1 + 2 * T1 + C1) * D ** 3 / 6 + (5 - 2 * C1 + 28 * T1 - 3 * C1 ** 2 + 8 * EP2 + 24 * T1 ** 2) * D ** 5 / 120) / Math.cos(p1);
+  return [lat * 180 / Math.PI, ((zone - 1) * 6 - 180 + 3) + lon * 180 / Math.PI];
+}
+function distBrg(a, b) {   // [lat,lon] -> metres, degrees
+  const R = 6371008.8, r = Math.PI / 180, p1 = a[0] * r, p2 = b[0] * r, dp = (b[0] - a[0]) * r, dl = (b[1] - a[1]) * r;
+  const h = Math.sin(dp / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
+  const d = 2 * R * Math.asin(Math.sqrt(h));
+  const y = Math.sin(dl) * Math.cos(p2), x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
+  return [d, (Math.atan2(y, x) * 180 / Math.PI + 360) % 360];
+}
+
+// ------------------------------------------------------------------ CSV
+function parseCSV(t) {
+  const rows = []; let row = [], f = "", q = false;
+  t = t.replace(/^﻿/, "");
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (q) { if (c === '"') { if (t[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += c; }
+    else if (c === '"') q = true;
+    else if (c === ",") { row.push(f); f = ""; }
+    else if (c === "\n" || c === "\r") { if (c === "\r" && t[i + 1] === "\n") i++; row.push(f); rows.push(row); row = []; f = ""; }
+    else f += c;
+  }
+  if (f !== "" || row.length) { row.push(f); rows.push(row); }
+  const h = (rows.shift() || []).map(s => s.trim());
+  return rows.filter(r => r.length > 1 || (r[0] || "").trim()).map(r => Object.fromEntries(h.map((k, i) => [k, r[i] ?? ""])));
+}
+const csvCell = v => { v = v == null ? "" : String(v); return /[",\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };
+const toCSV = (cols, rows) => "﻿" + cols.join(",") + "\r\n" + rows.map(r => cols.map(c => csvCell(r[c])).join(",")).join("\r\n") + "\r\n";
+const num = v => { const x = parseFloat(v); return Number.isFinite(x) ? x : null; };
+
+// ------------------------------------------------------------------ storage (IndexedDB, memory fallback)
+const mem = {projects: new Map(), records: new Map(), photos: new Map()};
+let idb = null;
+function openDB() {
+  return new Promise(res => {
+    try {
+      const r = indexedDB.open("tapeza-field", 1);
+      r.onupgradeneeded = () => { const d = r.result;
+        d.createObjectStore("projects", {keyPath: "id"});
+        d.createObjectStore("records", {keyPath: "id"}).createIndex("project", "project");
+        d.createObjectStore("photos", {keyPath: "id"}); };
+      r.onsuccess = () => { idb = r.result; res(true); };
+      r.onerror = () => res(false);
+    } catch (e) { res(false); }
+  });
+}
+function tx(store, mode, fn) {
+  if (!idb) return Promise.resolve(fn(null));
+  return new Promise((res, rej) => { const t = idb.transaction(store, mode), s = t.objectStore(store); let out; const r = fn(s);
+    if (r && "onsuccess" in r) r.onsuccess = () => out = r.result; t.oncomplete = () => res(out); t.onerror = () => rej(t.error); });
+}
+const DB = {
+  put: (st, v) => idb ? tx(st, "readwrite", s => s.put(v)) : (mem[st].set(v.id, v), Promise.resolve()),
+  get: (st, id) => idb ? tx(st, "readonly", s => s.get(id)) : Promise.resolve(mem[st].get(id)),
+  del: (st, id) => idb ? tx(st, "readwrite", s => s.delete(id)) : (mem[st].delete(id), Promise.resolve()),
+  all: st => idb ? tx(st, "readonly", s => s.getAll()) : Promise.resolve([...mem[st].values()]),
+};
+
+// ------------------------------------------------------------------ state
+const S = {proj: null, records: [], me: null, heading: null, target: null, follow: false, tseg: "t", rseg: ""};
+const settings = Object.assign({name: "", prefix: "", coord: "utm", avg: 20}, LS.get("settings", {}));
+function saveSettings() { LS.set("settings", settings); }
+
+// ------------------------------------------------------------------ map
+const map = L.map("map", {zoomControl: false, attributionControl: true, preferCanvas: true}).setView([-19.0, 29.8], 7);
+const BASES = {
+  "Satellite": L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    {maxZoom: 20, maxNativeZoom: 18, attribution: "Imagery © Esri, Maxar, Earthstar Geographics"}),
+  "Topographic": L.tileLayer("https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png",
+    {maxZoom: 20, maxNativeZoom: 17, subdomains: "abc", attribution: "© OpenTopoMap (CC-BY-SA), © OpenStreetMap"}),
+  "Street": L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom: 20, maxNativeZoom: 19, attribution: "© OpenStreetMap"})};
+let baseName = LS.get("base", "Satellite"); if (!BASES[baseName]) baseName = "Satellite";
+BASES[baseName].addTo(map);
+L.control.zoom({position: "topleft"}).addTo(map);
+L.control.scale({imperial: false, position: "topleft"}).addTo(map);
+const lblZoom = () => map.getContainer().classList.toggle("nolbl", map.getZoom() < 15);
+map.on("zoomend", lblZoom); lblZoom();
+const G = {struct: L.layerGroup().addTo(map), claim: L.layerGroup().addTo(map), extra: L.layerGroup().addTo(map), collars: L.layerGroup().addTo(map),
+  targets: L.layerGroup().addTo(map), recs: L.layerGroup().addTo(map), me: L.layerGroup().addTo(map), line: L.layerGroup().addTo(map)};
+
+function statusOf(tid) {
+  const r = S.records.filter(x => x.kind === "check" && x.target === tid).sort((a, b) => (b.time > a.time ? 1 : -1))[0];
+  return r ? r.status : "Not visited";
+}
+const statusCol = s => (STATUS.find(x => x[0] === s) || STATUS[0])[2];
+
+function drawProject() {
+  Object.values(G).forEach(g => g !== G.me && g.clearLayers());
+  const P = S.proj; if (!P) return;
+  if (S.showStruct !== false) {
+    const SC = {"satellite/radar": ["#9E9E9E", null, 2], "magnetic tilt": ["#7B1FA2", "6 4", 2], "LiDAR": ["#E8730C", null, 2]};
+    (P.structures || []).forEach(l => { const [c, d, w] = SC[l.source] || ["#9E9E9E", null, 2];
+      L.polyline(l.pts, {color: l.trough ? "#1565C0" : c, weight: l.trough ? 4 : w, dashArray: d, opacity: 0.85})
+        .bindPopup(`<b>${esc(l.source)} structure</b>${l.trough ? "<br>Runs along a magnetic low: possible magnetite destruction" : ""}`).addTo(G.struct); });
+    (P.traps || []).forEach(t => L.marker([t.lat, t.lon], {icon: L.divIcon({className: "", iconSize: [14, 14],
+      html: `<div style="width:12px;height:12px;transform:rotate(45deg);border:2px solid #fff;background:${/^releasing/.test(t.status) ? "#2E7D32" : /not set/.test(t.status) ? "#F9A825" : "#757575"}"></div>`})})
+      .bindPopup(`<b>Structural ${esc(t.type)}</b><br>${esc(t.status)}`).addTo(G.struct));
+    (P.workings || []).forEach(w => L.circleMarker([w.lat, w.lon], {radius: 4, color: "#fff", weight: 1, fillColor: "#6D4C41", fillOpacity: 1})
+      .bindPopup(`<b>Old working (LiDAR)</b><br>${esc(w.type)}${w.length_m ? ` · ${esc(w.length_m)} m` : ""}<br>Check on the ground: wells, borrow pits and graves look the same`).addTo(G.struct));
+  }
+  if (P.claim && P.claim.length > 2) {
+    L.polygon(P.claim, {color: "#FF1744", weight: 3, fill: true, fillOpacity: 0.04}).addTo(G.claim);
+    P.claim.forEach((c, i) => L.circleMarker(c, {radius: 5, color: "#fff", weight: 2, fillColor: "#FF1744", fillOpacity: 1})
+      .bindTooltip(`Beacon ${P.beaconNames?.[i] ?? String.fromCharCode(65 + i)}`, {className: "lbl", direction: "top"}).addTo(G.claim));
+  }
+  (P.zones || []).forEach(z => z.lat && L.circleMarker([z.lat, z.lon], {radius: 7, color: "#7B1FA2", weight: 2, dashArray: "3 3", fillOpacity: 0.1})
+    .bindPopup(`<b>Possible mineralisation ${esc(z.zone)}</b><br>${esc(z.why || "")}`).addTo(G.extra));
+  (P.mines || []).forEach(m => L.circleMarker([m.lat, m.lon], {radius: 6, color: "#fff", weight: 1.5, fillColor: "#212121", fillOpacity: 0.9})
+    .bindPopup(`<b>${esc(m.name)}</b><br>${esc(m.commodity)} · ±${esc(m.accuracy_m)} m<br>${esc(m.source || "")}`).addTo(G.extra));
+  (P.pegs || []).forEach(p => L.circleMarker([p.lat, p.lon], {radius: 4, color: "#C00000", weight: 2, fillColor: "#fff", fillOpacity: 1})
+    .bindTooltip(`${esc(p.block)} ${esc(p.beacon)}`, {className: "lbl", direction: "right"}).addTo(G.extra));
+  (P.collars || []).forEach(c => {
+    const end = c.eoh; L.polyline([[c.lat, c.lon], end], {color: "#1F3864", weight: 3}).addTo(G.collars);
+    L.circleMarker([c.lat, c.lon], {radius: 6, color: "#fff", weight: 2, fillColor: c.method && c.method !== "RC" ? "#1B7837" : "#1F3864", fillOpacity: 1})
+      .on("click", () => showItem("c", c.id)).bindTooltip((c.pri ? `#${c.pri} ` : "") + c.id, {className: "lbl", direction: "left"}).addTo(G.collars);
+  });
+  (P.targets || []).forEach(t => {
+    const st = statusOf(t.id);
+    L.circleMarker([t.lat, t.lon], {radius: 11, color: statusCol(st), weight: st === "Not visited" ? 2 : 5,
+      fillColor: PCOL[t.priority] || "#F2D02B", fillOpacity: 0.85})
+      .on("click", () => showItem("t", t.id)).bindTooltip(t.id, {permanent: true, className: "lbl perm", direction: "right", offset: [10, 0]}).addTo(G.targets);
+  });
+  drawRecords();
+}
+function drawRecords() {
+  G.recs.clearLayers();
+  S.records.filter(r => r.kind !== "check" && r.lat).forEach(r => L.circleMarker([r.lat, r.lon], {radius: 6, color: "#fff", weight: 2,
+    fillColor: KIND[r.kind][1], fillOpacity: 1}).on("click", () => openForm(r.kind, r)).bindTooltip(r.label || KIND[r.kind][0], {className: "lbl", direction: "top"}).addTo(G.recs));
+}
+function fitClaim() {
+  const P = S.proj; if (!P) return;
+  const pts = (P.claim && P.claim.length) ? P.claim : (P.targets || []).map(t => [t.lat, t.lon]);
+  if (pts.length) map.fitBounds(L.latLngBounds(pts).pad(0.25));
+}
+$("#b-claim").onclick = fitClaim;
+$("#b-layer").oncontextmenu = e => { e.preventDefault(); S.showStruct = S.showStruct === false; drawProject(); toast(S.showStruct === false ? "Structures hidden" : "Structures shown"); };
+$("#b-layer").onclick = () => {
+  const ks = Object.keys(BASES), n = ks[(ks.indexOf(baseName) + 1) % ks.length];
+  map.removeLayer(BASES[baseName]); BASES[n].addTo(map); baseName = n; LS.set("base", n); toast(`Base map: ${n}`);
+};
+$("#b-me").onclick = () => { if (S.me) { S.follow = true; map.setView([S.me.lat, S.me.lon], Math.max(map.getZoom(), 17)); } else { startGPS(); toast("Waiting for GPS…"); } };
+map.on("dragstart", () => S.follow = false);
+$("#b-add").onclick = () => pickNew();
+
+// ------------------------------------------------------------------ GPS and compass
+let watch = null, meDot = null, meAcc = null;
+function startGPS() {
+  if (watch !== null || !navigator.geolocation) { if (!navigator.geolocation) toast("This browser has no GPS access."); return; }
+  watch = navigator.geolocation.watchPosition(onPos, e => { $("#gacc").textContent = e.code === 1 ? "GPS blocked" : "No GPS fix"; $("#gdot").style.background = "#D7263D";
+    if (e.code === 1) toast("Allow location for Tapeza Field in the browser settings."); }, {enableHighAccuracy: true, maximumAge: 2000, timeout: 30000});
+}
+function coordTxt(lat, lon) {
+  if (settings.coord === "ll") return `${lat.toFixed(6)}, ${lon.toFixed(6)}`;
+  const z = S.proj?.zone || null, [x, y, zz] = ll2utm(lat, lon, z);
+  return `${Math.round(x)} E ${Math.round(y)} N` + (S.proj ? "" : ` (${zz}${lat < 0 ? "S" : "N"})`);
+}
+function onPos(p) {
+  const c = p.coords;
+  S.me = {lat: c.latitude, lon: c.longitude, acc: c.accuracy, alt: c.altitude, t: p.timestamp};
+  $("#gacc").textContent = `±${Math.round(c.accuracy)} m`;
+  $("#gdot").style.background = c.accuracy <= 8 ? "#00C853" : c.accuracy <= 25 ? "#FFB300" : "#D7263D";
+  $("#gxy").textContent = coordTxt(c.latitude, c.longitude);
+  const ll = [c.latitude, c.longitude];
+  if (!meDot) { meAcc = L.circle(ll, {radius: c.accuracy, color: "#1E88E5", weight: 1, fillOpacity: 0.12}).addTo(G.me);
+    meDot = L.circleMarker(ll, {radius: 8, color: "#fff", weight: 3, fillColor: "#1E88E5", fillOpacity: 1}).addTo(G.me); }
+  else { meDot.setLatLng(ll); meAcc.setLatLng(ll).setRadius(c.accuracy); }
+  if (S.follow) map.panTo(ll);
+  updateNav();
+  if (avgRun) avgRun.push(S.me);
+}
+function onOri(e) {
+  let h = null;
+  if (typeof e.webkitCompassHeading === "number") h = e.webkitCompassHeading;
+  else if (e.absolute && e.alpha != null) h = 360 - e.alpha;
+  if (h != null) { const so = (screen.orientation && screen.orientation.angle) || 0; S.heading = (h + so + 360) % 360; updateNav(); }
+}
+function startCompass() {
+  const add = () => { window.addEventListener("deviceorientationabsolute", onOri, true); window.addEventListener("deviceorientation", onOri, true); LS.set("compass", true); toast("Compass on – hold the phone flat"); };
+  if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
+    DeviceOrientationEvent.requestPermission().then(r => r === "granted" ? add() : toast("Compass not allowed")).catch(() => toast("Compass not available"));
+  } else add();
+}
+$("#b-compass").onclick = startCompass;
+if (LS.get("compass", false) && typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission !== "function") startCompass();
+
+// ------------------------------------------------------------------ navigation to a target / collar
+function itemById(k, id) {
+  const P = S.proj; if (!P) return null;
+  return k === "t" ? P.targets.find(t => t.id === id) : k === "c" ? P.collars.find(c => c.id === id)
+    : (P.pegs || []).concat(P.mines || []).find(x => x.id === id);
+}
+function goTo(k, id) {
+  const it = itemById(k, id); if (!it) return;
+  S.target = {k, id, lat: it.lat, lon: it.lon, name: k === "c" ? `Collar ${it.id}` : k === "t" ? `Target ${it.id}` : it.id};
+  $("#navbox").classList.add("on"); show("map"); closeSheet();
+  startGPS(); updateNav();
+  if (S.me) map.fitBounds(L.latLngBounds([[S.me.lat, S.me.lon], [it.lat, it.lon]]).pad(0.3)); else map.setView([it.lat, it.lon], 17);
+}
+function updateNav() {
+  G.line.clearLayers();
+  if (!S.target) return;
+  $("#navname").textContent = S.target.name;
+  if (!S.me) { $("#navdist").textContent = "Waiting for GPS"; $("#navbrg").textContent = ""; return; }
+  const [d, b] = distBrg([S.me.lat, S.me.lon], [S.target.lat, S.target.lon]);
+  $("#navdist").textContent = fmtDist(d);
+  $("#navbrg").textContent = `Bearing ${Math.round(b)}° ${compass(b)}` + (d < Math.max(10, S.me.acc) ? " · you are there" : "");
+  const rot = S.heading == null ? b : b - S.heading;
+  $("#arrg").setAttribute("transform", `rotate(${rot} 50 50)`);
+  $("#hdgtxt").textContent = S.heading == null ? "north up" : `facing ${Math.round(S.heading)}°`;
+  L.polyline([[S.me.lat, S.me.lon], [S.target.lat, S.target.lon]], {color: "#D7263D", weight: 2, dashArray: "6 6"}).addTo(G.line);
+}
+$("#nav-stop").onclick = () => { S.target = null; $("#navbox").classList.remove("on"); G.line.clearLayers(); };
+$("#nav-rec").onclick = () => { if (!S.target) return; openForm(S.target.k === "t" ? "check" : "peg", null, S.target.k === "t" ? S.target.id : null, S.target.k === "c" ? S.target.id : null); };
+$("#nav-info").onclick = () => S.target && showItem(S.target.k, S.target.id);
+
+// ------------------------------------------------------------------ views
+function show(v) {
+  $$("section.view").forEach(s => s.classList.toggle("on", s.id === "v-" + v));
+  $$("#nav button").forEach(b => b.classList.toggle("on", b.dataset.v === v));
+  if (v === "map") setTimeout(() => map.invalidateSize(), 50);
+  if (v === "targets") renderTargets();
+  if (v === "record") renderRecords();
+  if (v === "send") renderSend();
+}
+$$("#nav button").forEach(b => b.onclick = () => show(b.dataset.v));
+
+// ------------------------------------------------------------------ sheet (dialogs)
+const sheet = $("#sheet"), sheetin = $("#sheetin");
+function openSheet(html) { sheetin.innerHTML = '<div class="grab"></div>' + html; sheet.classList.add("on"); sheetin.scrollTop = 0; }
+function closeSheet() { sheet.classList.remove("on"); avgRun = null; }
+sheet.addEventListener("click", e => { if (e.target === sheet) closeSheet(); });
+
+function kv(rows) { return '<div class="kv">' + rows.filter(r => r[1] !== "" && r[1] != null).map(([k, v]) => `<b>${esc(k)}</b><span>${esc(v)}</span>`).join("") + "</div>"; }
+function showItem(k, id) {
+  const it = itemById(k, id); if (!it) return;
+  let d = "", here = "";
+  if (S.me) { const [m, b] = distBrg([S.me.lat, S.me.lon], [it.lat, it.lon]); here = `${fmtDist(m)} at ${Math.round(b)}° ${compass(b)} from you`; }
+  if (k === "t") {
+    const st = statusOf(id), recs = S.records.filter(r => r.target === id);
+    d = `<h2 style="margin:0 0 4px">Target ${esc(id)} <span class="tag" style="background:${PCOL[it.priority] || "#eee"};color:#fff;border:0">Priority ${esc(it.priority)}</span></h2>
+      <div class="mute" style="margin-bottom:8px">${esc(here)}</div>
+      ${it.conf || it.ready ? `<div style="margin:2px 0 8px">${it.conf ? `<span class="tag" style="background:${/High|Confirmed/.test(it.conf) ? "#2E7D32" : /Moderate/.test(it.conf) ? "#F9A825" : "#9E9E9E"};color:#fff;border:0">${esc(it.conf.split(" (")[0])} confidence</span> ` : ""}${it.ready ? `<span class="tag" style="border-color:${/^Ready to drill/.test(it.ready) ? "#2E7D32" : /^Ready after/.test(it.ready) ? "#F9A825" : "#C62828"}">${esc(it.ready)}</span>` : ""}</div>` : ""}
+      ${kv([["Status", st], ["Deposit", it.deposit], ["Main signal", it.signal], ["Why", it.reason], ["Host rock", it.host],
+            ["Structural trap", it.trap], ["Magnetics", [it.trough ? "on a magnetite-destruction trough" : "", it.euler ? `Euler depth ${Math.round(it.euler)} m` : "",
+              it.m3low ? `3D low from ${Math.round(it.m3low)} m` : "", it.m3high ? `3D high from ${Math.round(it.m3high)} m` : ""].filter(Boolean).join(" · ")],
+            ["Old workings", it.work && +it.work > 0 ? `${it.work} within 100 m (LiDAR)` : ""], ["Linked along structure to", it.support],
+            ["Minerals (hyperspectral)", it.hsi], ["Score class", it.ca ? `${it.ca} (C–A)` : ""],
+            ["Rule-based opinion", it.fz ? `Priority ${it.fz}${it.fzv && it.fzv !== "agrees" ? " – " + it.fzv.replace("rule-based opinion ", "") + " than the points" : " – agrees"}` : ""],
+            ["Learned model", it.lpct ? `${Math.round(+it.lpct)}th percentile` : ""], ["Raised by", it.lup], ["Lowered by", it.ldn],
+            ["Expected hit rate", it.hit ? `${Math.round(+it.hit * 100)}%` : ""],
+            ["Position", coordTxt(it.lat, it.lon)], ["UTM", it.x ? `${Math.round(it.x)} E, ${Math.round(it.y)} N` : ""]])}
+      ${it.ev ? `<h3>Evidence</h3><div style="font-size:14px">${esc(it.ev).split("; ").map(x => "• " + x).join("<br>")}</div>` : ""}
+      ${it.check ? `<h3>Best next check</h3><div style="font-size:14.5px">${esc(it.check)}</div>` : ""}
+      ${it.next ? `<h3>What to do there</h3><div style="font-size:14.5px">${esc(it.next)}</div>` : ""}
+      ${recs.length ? `<h3>Recorded here (${recs.length})</h3><div class="list">${recs.map(recRow).join("")}</div>` : ""}
+      <div class="grid2" style="margin-top:12px"><button class="btn pri" data-go>Go</button><button class="btn pri" data-rec="check">Record check</button>
+      <button class="btn" data-rec="sample">Sample</button><button class="btn" data-rec="measure">Strike / dip</button></div>`;
+  } else if (k === "c") {
+    d = `<h2 style="margin:0 0 4px">Collar ${esc(id)}${it.pri ? ` <span class="tag">#${esc(it.pri)} to drill</span>` : ""}</h2><div class="mute" style="margin-bottom:8px">${esc(here)}</div>
+      ${kv([["Target", it.target], ["Method", it.method], ["Azimuth / dip", `${it.az}° / ${it.dip}°`], ["Depth", it.len ? `${it.len} m` : ""],
+            ["Confidence", it.conf], ["Collar", `${it.x} E, ${it.y} N` + (it.rl ? `, RL ${it.rl}` : "")], ["Purpose", it.purpose], ["Stage", it.stage]])}
+      <p class="mute">Peg the collar with averaged GPS, then sight the azimuth line with a compass for the rig.</p>
+      <div class="grid2"><button class="btn pri" data-go>Go</button><button class="btn" data-rec="peg">Peg it here</button></div>`;
+  } else {
+    d = `<h2>${esc(it.name || it.id)}</h2>${kv(Object.entries(it).filter(([a]) => !["lat", "lon", "id"].includes(a)))}<div class="row" style="margin-top:10px"><button class="btn pri" data-go>Go</button></div>`;
+  }
+  openSheet(d);
+  sheetin.querySelector("[data-go]").onclick = () => goTo(k, id);
+  sheetin.querySelectorAll("[data-rec]").forEach(b => b.onclick = () => openForm(b.dataset.rec, null, k === "t" ? id : null, k === "c" ? id : null));
+  sheetin.querySelectorAll("[data-rid]").forEach(b => b.onclick = () => { const r = S.records.find(x => x.id === b.dataset.rid); r && openForm(r.kind, r); });
+}
+
+// ------------------------------------------------------------------ targets list
+function renderTargets() {
+  const P = S.proj, q = $("#tq").value.trim().toLowerCase(), el = $("#tlist");
+  if (!P) { el.innerHTML = emptyMsg(); return; }
+  const me = S.me ? [S.me.lat, S.me.lon] : null;
+  let items = [];
+  if (S.tseg === "t") items = P.targets.map(t => ({k: "t", id: t.id, title: `Target ${t.id}`, sub: [t.conf ? t.conf.split(" (")[0] + " confidence" : "", t.ready ? t.ready.replace("Not ready: ", "Not ready – ") : "", t.deposit || "", t.signal || ""].filter(Boolean).join(" · "), col: PCOL[t.priority] || "#F2D02B",
+    badge: "P" + t.priority, st: statusOf(t.id), lat: t.lat, lon: t.lon, sort: t.priority * 1000 + (t.rank || 0)}));
+  else if (S.tseg === "c") items = P.collars.map(c => ({k: "c", id: c.id, title: `${c.pri ? "#" + c.pri + " " : ""}${c.id}`, sub: `${c.method || "RC"} · az ${c.az}° dip ${c.dip}° · ${c.len} m · ${c.conf || ""}`,
+    col: "#1F3864", badge: "DH", lat: c.lat, lon: c.lon, sort: c.pri || 999}));
+  else items = (P.pegs || []).map(p => ({k: "o", id: p.id, title: `${p.block} beacon ${p.beacon}`, sub: "Proposed pegging block", col: "#C00000", badge: "PB", lat: p.lat, lon: p.lon, sort: 0}))
+    .concat((P.mines || []).map(m => ({k: "o", id: m.id, title: m.name, sub: `${m.commodity} · ${m.source || ""}`, col: "#212121", badge: "M", lat: m.lat, lon: m.lon, sort: 1 + (m.dist_km || 0)})));
+  items.forEach(i => { if (me) i.d = distBrg(me, [i.lat, i.lon]); });
+  items = items.filter(i => !q || (i.title + " " + i.sub).toLowerCase().includes(q)).sort((a, b) => a.sort - b.sort);
+  el.innerHTML = items.length ? items.map(i => `<div class="it" data-k="${i.k}" data-id="${esc(i.id)}"><div class="pill" style="background:${i.col}">${esc(i.badge)}</div>
+    <div class="grow"><div style="font-weight:600">${esc(i.title)}</div><div class="mute" style="font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(i.sub)}</div></div>
+    <div style="text-align:right;font-size:13px">${i.d ? `<b>${fmtDist(i.d[0])}</b><br>${compass(i.d[1])}` : ""}${i.st ? `<br><span class="tag" style="border-color:${statusCol(i.st)}">${esc(i.st.split(" (")[0].replace("Visited – ", ""))}</span>` : ""}</div></div>`).join("")
+    : '<div class="empty mute">Nothing found.</div>';
+  el.querySelectorAll(".it").forEach(e => e.onclick = () => showItem(e.dataset.k, e.dataset.id));
+}
+$("#tq").oninput = renderTargets;
+$$("#tseg button").forEach(b => b.onclick = () => { $$("#tseg button").forEach(x => x.classList.toggle("on", x === b)); S.tseg = b.dataset.k; renderTargets(); });
+const emptyMsg = () => `<div class="empty"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>
+  <p>No project yet.<br>Go to <b>Send</b> and load the <b>Phone_package.zip</b> from Tapeza.</p></div>`;
+
+// ------------------------------------------------------------------ records
+function recRow(r) {
+  const t = KIND[r.kind];
+  const sub = r.kind === "check" ? r.status : r.kind === "sample" ? `${r.stype || ""}${r.target ? " · " + r.target : ""}`
+    : r.kind === "measure" ? `${r.mtype} ${r.strike ?? "?"}/${r.dip ?? "?"}${r.target ? " · " + r.target : ""}` : (r.wtype || r.ptype || r.notes || "");
+  return `<div class="it" data-rid="${esc(r.id)}"><div class="pill" style="background:${t[1]}">${esc(t[0][0])}</div><div class="grow"><div style="font-weight:600">${esc(r.label || t[0])}</div>
+    <div class="mute" style="font-size:13px">${esc(sub)}</div></div><div class="mute" style="font-size:12px;text-align:right">${esc(r.time.slice(5))}${r.photos?.length ? `<br>${r.photos.length} photo` : ""}</div></div>`;
+}
+function renderRecords() {
+  const el = $("#rlist");
+  let rs = S.records.slice().sort((a, b) => (b.time > a.time ? 1 : -1));
+  if (S.rseg === "pt") rs = rs.filter(r => ["measure", "working", "peg", "point"].includes(r.kind)); else if (S.rseg) rs = rs.filter(r => r.kind === S.rseg);
+  $("#rcount").textContent = `${S.records.length} in this project`;
+  el.innerHTML = rs.length ? rs.map(recRow).join("") : '<div class="empty mute">Nothing recorded yet.</div>';
+  el.querySelectorAll("[data-rid]").forEach(b => b.onclick = () => { const r = S.records.find(x => x.id === b.dataset.rid); r && openForm(r.kind, r); });
+}
+$$("#rseg button").forEach(b => b.onclick = () => { $$("#rseg button").forEach(x => x.classList.toggle("on", x === b)); S.rseg = b.dataset.k; renderRecords(); });
+$$("[data-new]").forEach(b => b.onclick = () => openForm(b.dataset.new));
+function pickNew() {
+  openSheet(`<h2>Record here</h2><div class="grid2">${Object.entries(KIND).map(([k, v]) => `<button class="btn ${k === "check" || k === "sample" ? "pri" : ""}" data-k="${k}">${v[0]}</button>`).join("")}</div>`);
+  sheetin.querySelectorAll("[data-k]").forEach(b => b.onclick = () => openForm(b.dataset.k));
+}
+
+function nearestTarget(lat, lon, max = 250) {
+  if (!S.proj || lat == null) return null;
+  let best = null;
+  S.proj.targets.forEach(t => { const d = distBrg([lat, lon], [t.lat, t.lon])[0]; if (d <= max && (!best || d < best[1])) best = [t.id, d]; });
+  return best;
+}
+function nextSampleId() {
+  const pre = (settings.prefix || (S.proj?.name || "TF").replace(/[^A-Za-z]/g, "").slice(0, 3).toUpperCase() || "TF");
+  const n = S.records.filter(r => r.kind === "sample").map(r => parseInt(String(r.sid || "").replace(/\D+/g, ""), 10)).filter(Number.isFinite);
+  return `${pre}-${String((n.length ? Math.max(...n) : 0) + 1).padStart(4, "0")}`;
+}
+
+let avgRun = null, formPos = null, formPhotos = [];
+function posBlock(r) {
+  return `<div class="card" style="padding:10px;margin:10px 0"><div class="row"><div class="grow"><b>Position</b><div class="mute" id="fpos">${r && r.lat ? esc(coordTxt(r.lat, r.lon)) + ` ±${Math.round(r.acc || 0)} m` : "waiting for GPS…"}</div></div>
+    <button class="btn sm" id="f-gps">Use GPS now</button><button class="btn sm" id="f-avg">Average GPS</button></div></div>`;
+}
+function wirePos(r) {
+  formPos = r && r.lat ? {lat: r.lat, lon: r.lon, acc: r.acc, alt: r.alt, n: r.n || 1} : (S.me ? {...S.me, n: 1} : null);
+  const show_ = () => $("#fpos").textContent = formPos ? `${coordTxt(formPos.lat, formPos.lon)} ±${Math.round(formPos.acc)} m${formPos.n > 1 ? ` (average of ${formPos.n})` : ""}` : "waiting for GPS…";
+  show_();
+  startGPS();
+  if (!formPos) { const t = setInterval(() => { if (!sheet.classList.contains("on")) return clearInterval(t); if (S.me && !formPos) { formPos = {...S.me, n: 1}; show_(); clearInterval(t); } }, 1000); }
+  $("#f-gps").onclick = () => { if (S.me) { formPos = {...S.me, n: 1}; show_(); } else toast("No GPS fix yet"); };
+  $("#f-avg").onclick = () => {
+    const secs = Math.max(5, Math.min(120, +settings.avg || 20)); avgRun = []; const b = $("#f-avg"); let left = secs; b.disabled = true;
+    const t = setInterval(() => {
+      left--; b.textContent = `Averaging ${left}s`;
+      if (left <= 0 || !avgRun) { clearInterval(t); b.disabled = false; b.textContent = "Average GPS";
+        const run = avgRun || []; avgRun = null;
+        if (run.length) { const w = run.map(p => 1 / Math.max(1, p.acc) ** 2), sw = w.reduce((a, c) => a + c, 0);
+          const lat = run.reduce((a, p, i) => a + p.lat * w[i], 0) / sw, lon = run.reduce((a, p, i) => a + p.lon * w[i], 0) / sw;
+          const acc = Math.max(1, Math.min(...run.map(p => p.acc)) / Math.sqrt(run.length));
+          formPos = {lat, lon, acc, alt: run[run.length - 1].alt, n: run.length}; show_(); toast(`Averaged ${run.length} GPS fixes`); }
+        else toast("No GPS fixes received"); }
+    }, 1000);
+  };
+}
+function photoBlock(r) {
+  return `<label class="f">Photos</label><label class="btn" style="width:100%">Take or add photos<input type="file" id="f-ph" accept="image/*" capture="environment" multiple hidden></label><div class="thumbs" id="f-th"></div>`;
+}
+async function wirePhotos(r) {
+  formPhotos = (r?.photos || []).slice();
+  const th = $("#f-th");
+  const draw = async () => { th.innerHTML = ""; for (const id of formPhotos) { const p = await DB.get("photos", id); if (!p) continue;
+    const im = document.createElement("img"); im.src = URL.createObjectURL(p.blob); im.title = "Tap to remove";
+    im.onclick = () => { if (confirm("Remove this photo?")) { formPhotos = formPhotos.filter(x => x !== id); DB.del("photos", id); draw(); } }; th.appendChild(im); } };
+  await draw();
+  $("#f-ph").onchange = async e => {
+    for (const f of e.target.files) { const blob = await shrink(f); const id = uid(); await DB.put("photos", {id, blob, name: f.name}); formPhotos.push(id); }
+    e.target.value = ""; draw();
+  };
+}
+function shrink(file, max = 1600) {
+  return new Promise(res => {
+    const im = new Image(), url = URL.createObjectURL(file);
+    im.onload = () => { const s = Math.min(1, max / Math.max(im.width, im.height)), c = document.createElement("canvas");
+      c.width = Math.round(im.width * s); c.height = Math.round(im.height * s); c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
+      c.toBlob(b => { URL.revokeObjectURL(url); res(b || file); }, "image/jpeg", 0.82); };
+    im.onerror = () => { URL.revokeObjectURL(url); res(file); };
+    im.src = url;
+  });
+}
+const opt = (list, v) => list.map(x => `<option ${x === v ? "selected" : ""}>${esc(x)}</option>`).join("");
+function targetSelect(v) {
+  const ts = S.proj ? S.proj.targets : [];
+  return `<label class="f">Target</label><select id="f-target"><option value="">(none)</option>${ts.map(t => `<option ${t.id === v ? "selected" : ""}>${esc(t.id)}</option>`).join("")}</select>`;
+}
+
+function openForm(kind, r = null, target = null, collar = null) {
+  if (!S.proj) { toast("Load a Phone_package.zip first (Send tab)"); show("send"); return; }
+  r = r || {};
+  const isNew = !r.id;
+  if (!target && isNew && S.me) { const n = nearestTarget(S.me.lat, S.me.lon, kind === "check" ? 400 : 150); if (n) target = n[0]; }
+  target = r.target ?? target;
+  let body = "";
+  if (kind === "check") {
+    body = targetSelect(target) + `
+      <label class="f">What was found</label><select id="f-status">${opt(STATUS.map(s => s[0]), r.status || "Visited – inconclusive")}</select>
+      <label class="f">Rock</label><select id="f-rock"><option value=""></option>${opt(ROCKS, r.rock)}</select>
+      <label class="f">Alteration</label><div class="chips">${ALTS.map(a => `<label><input type="checkbox" value="${esc(a)}" ${(r.alt || []).includes(a) ? "checked" : ""}>${esc(a)}</label>`).join("")}</div>
+      <div class="grid2"><div><label class="f">Quartz veining (%)</label><input id="f-vein" type="number" min="0" max="100" inputmode="decimal" value="${esc(r.vein ?? "")}"></div>
+      <div><label class="f">Sulphides (%)</label><input id="f-sul" type="number" min="0" max="100" inputmode="decimal" value="${esc(r.sul ?? "")}"></div></div>
+      <div class="chips" style="margin-top:8px"><label><input type="checkbox" id="f-old" ${r.oldwork ? "checked" : ""}>Old workings seen</label><label><input type="checkbox" id="f-out" ${r.outcrop ? "checked" : ""}>Outcrop</label></div>
+      <label class="f">Best assay (if known, e.g. Au ppb)</label><input id="f-assay" inputmode="decimal" value="${esc(r.assay ?? "")}">`;
+  } else if (kind === "sample") {
+    body = `<div class="grid2"><div><label class="f">Sample number</label><input id="f-sid" value="${esc(r.sid || nextSampleId())}"></div>
+      <div><label class="f">Type</label><select id="f-stype">${opt(SAMPLE_TYPES, r.stype || "Rock chip")}</select></div></div>` + targetSelect(target) + `
+      <div class="grid3"><div><label class="f">From (m)</label><input id="f-from" inputmode="decimal" value="${esc(r.from ?? "")}"></div><div><label class="f">To (m)</label><input id="f-to" inputmode="decimal" value="${esc(r.to ?? "")}"></div>
+      <div><label class="f">Weight (kg)</label><input id="f-wt" inputmode="decimal" value="${esc(r.wt ?? "")}"></div></div>
+      <label class="f">Rock</label><select id="f-rock"><option value=""></option>${opt(ROCKS, r.rock)}</select>
+      <label class="f">Assay (when it comes back)</label><input id="f-assay" inputmode="decimal" value="${esc(r.assay ?? "")}" placeholder="e.g. Au g/t">`;
+  } else if (kind === "measure") {
+    body = targetSelect(target) + `<label class="f">Measured on</label><select id="f-mtype">${opt(MEAS_TYPES, r.mtype || "Vein")}</select>
+      <div class="grid3"><div><label class="f">Strike °</label><input id="f-strike" type="number" min="0" max="360" inputmode="numeric" value="${esc(r.strike ?? "")}"></div>
+      <div><label class="f">Dip °</label><input id="f-dip" type="number" min="0" max="90" inputmode="numeric" value="${esc(r.dip ?? "")}"></div>
+      <div><label class="f">Dip direction °</label><input id="f-ddir" type="number" min="0" max="360" inputmode="numeric" value="${esc(r.ddir ?? "")}"></div></div>
+      <p class="mute" style="font-size:13px">Right-hand rule: dip direction = strike + 90°, filled in for you; change it if the dip is the other way.</p>`;
+  } else if (kind === "working") {
+    body = `<label class="f">Type</label><select id="f-wtype">${opt(WORK_TYPES, r.wtype || "Shaft")}</select>
+      <label class="f">Name or number</label><input id="f-name" value="${esc(r.label || "")}" placeholder="e.g. Old shaft 1">
+      <div class="grid2"><div><label class="f">Depth or length (m)</label><input id="f-depth" inputmode="decimal" value="${esc(r.depth ?? "")}"></div>
+      <div><label class="f">Reef strike °</label><input id="f-strike" type="number" inputmode="numeric" value="${esc(r.strike ?? "")}"></div></div>` + targetSelect(target);
+  } else if (kind === "peg") {
+    body = `<label class="f">Type</label><select id="f-ptype">${opt(PEG_TYPES, r.ptype || (collar ? "Drill collar peg" : "Claim beacon"))}</select>
+      <label class="f">Name</label><input id="f-name" value="${esc(r.label || collar || "")}" placeholder="e.g. Beacon A, PB01-B, T03-DH03">`;
+  } else {
+    body = `<label class="f">Name</label><input id="f-name" value="${esc(r.label || "")}" placeholder="e.g. outcrop, gossan, access track">`;
+  }
+  openSheet(`<h2>${esc(KIND[kind][0])}${isNew ? "" : " – edit"}</h2>${posBlock(r)}${body}
+    <label class="f">Notes</label><textarea id="f-notes">${esc(r.notes || "")}</textarea>${photoBlock(r)}
+    <div class="row" style="margin-top:14px"><button class="btn pri grow" id="f-save">Save</button><button class="btn" id="f-cancel">Cancel</button>${isNew ? "" : '<button class="btn warn" id="f-del">Delete</button>'}</div>`);
+  wirePos(isNew ? null : r);
+  wirePhotos(r);
+  const sk = $("#f-strike"), dd = $("#f-ddir");
+  if (sk && dd) sk.oninput = () => { const s = parseFloat(sk.value); if (Number.isFinite(s) && !dd.dataset.touched) dd.value = Math.round((s + 90) % 360); };
+  if (dd) dd.oninput = () => dd.dataset.touched = "1";
+  $("#f-cancel").onclick = closeSheet;
+  if (!isNew) $("#f-del").onclick = async () => { if (!confirm("Delete this record?")) return; for (const p of r.photos || []) await DB.del("photos", p); await DB.del("records", r.id); await loadRecords(); closeSheet(); toast("Deleted"); };
+  $("#f-save").onclick = async () => {
+    const v = id => { const e = $("#" + id); return e ? e.value.trim() : undefined; };
+    const n = id => { const x = v(id); return x === "" || x == null ? null : num(x); };
+    const rec = Object.assign({}, r, {id: r.id || uid(), project: S.proj.id, kind, notes: v("f-notes"), photos: formPhotos,
+      by: r.by || settings.name || "", time: r.time || nowStamp(), edited: isNew ? "" : nowStamp()});
+    if (formPos) Object.assign(rec, {lat: formPos.lat, lon: formPos.lon, acc: formPos.acc, alt: formPos.alt, n: formPos.n});
+    const tg = v("f-target"); if (tg !== undefined) rec.target = tg || "";
+    if (kind === "check") { if (!rec.target) return toast("Choose the target"); Object.assign(rec, {status: v("f-status"), rock: v("f-rock"),
+      alt: $$("#sheetin .chips input[type=checkbox][value]").filter(c => c.checked).map(c => c.value), vein: n("f-vein"), sul: n("f-sul"),
+      oldwork: $("#f-old").checked, outcrop: $("#f-out").checked, assay: n("f-assay"), label: `Check ${rec.target}`}); }
+    if (kind === "sample") Object.assign(rec, {sid: v("f-sid"), stype: v("f-stype"), from: n("f-from"), to: n("f-to"), wt: n("f-wt"), rock: v("f-rock"), assay: v("f-assay"), label: v("f-sid")});
+    if (kind === "measure") { Object.assign(rec, {mtype: v("f-mtype"), strike: n("f-strike"), dip: n("f-dip"), ddir: n("f-ddir")});
+      if (rec.strike == null || rec.dip == null) return toast("Enter strike and dip");
+      rec.label = `${rec.mtype} ${Math.round(rec.strike)}/${Math.round(rec.dip)}`; }
+    if (kind === "working") Object.assign(rec, {wtype: v("f-wtype"), depth: n("f-depth"), strike: n("f-strike"), label: v("f-name") || v("f-wtype")});
+    if (kind === "peg") Object.assign(rec, {ptype: v("f-ptype"), label: v("f-name") || v("f-ptype")});
+    if (kind === "point") rec.label = v("f-name") || "Point";
+    if (rec.lat == null && kind !== "check") return toast("No position yet – wait for GPS or press Use GPS now");
+    await DB.put("records", rec); await loadRecords(); closeSheet(); toast("Saved on the phone");
+  };
+}
+
+async function loadRecords() {
+  const all = await DB.all("records");
+  S.records = S.proj ? all.filter(r => r.project === S.proj.id) : [];
+  drawProject(); if ($("#v-record").classList.contains("on")) renderRecords();
+  if ($("#v-targets").classList.contains("on")) renderTargets();
+}
+
+// ------------------------------------------------------------------ import Phone_package.zip
+async function importPackage(file) {
+  let z;
+  try { z = await JSZip.loadAsync(file); } catch (e) { toast("That file is not a ZIP from Tapeza"); return; }
+  const files = {}; z.forEach((p, f) => { if (!f.dir) files[p.split("/").pop()] = f; });
+  const txt = async n => files[n] ? await files[n].async("string") : null;
+  const tcsv = await txt("Targets_for_phone.csv");
+  if (!tcsv) { toast("Targets_for_phone.csv is missing – is this the Phone_package.zip?"); return; }
+  const meta = JSON.parse(await txt("project.json") || "{}");
+  const T = parseCSV(tcsv);
+  const xc = Object.keys(T[0] || {}).find(k => /^X_UTM/i.test(k)), yc = Object.keys(T[0] || {}).find(k => /^Y_UTM/i.test(k));
+  let zone = meta.zone, south = meta.south;
+  const m = (xc || "").match(/UTM(\d+)([NS])/i) || ((await txt("README.txt")) || "").match(/EPSG:32([67])(\d\d)/);
+  if (!zone && m) { if (m[0].startsWith("EPSG")) { zone = +m[2]; south = m[1] === "7"; } else { zone = +m[1]; south = m[2].toUpperCase() === "S"; } }
+  if (!zone && T[0]) { zone = Math.floor((+T[0].Longitude + 180) / 6) + 1; south = +T[0].Latitude < 0; }
+  const P = {id: meta.id || uid(), name: meta.title || file.name.replace(/\.zip$/i, "").replace(/_?Phone_package(\s*\(\d+\))?/i, "").replace(/_/g, " ").trim() || "",
+    zone, south: south !== false, deposit: meta.deposit || "", imported: nowStamp(), file: file.name};
+  if (!P.name) P.name = prompt("Name this project (claim name)", "") || `Claim ${nowStamp().slice(0, 10)}`;
+  P.targets = T.map((r, i) => ({id: r.target_id, lat: +r.Latitude, lon: +r.Longitude, x: num(r[xc]), y: num(r[yc]), priority: +(r.priority || 3),
+    rank: i, field: r.field_rank, deposit: r.likely_deposit, signal: r.main_signal, reason: r.score_reason, next: r.next_step,
+    conf: r.confidence || "", ready: r.drill_readiness || "", ev: r.evidence_sources || "", check: r.best_next_check || "", host: r.host_rock || "",
+    euler: r.euler_depth_m || "", m3low: r.mag3d_low_depth_m || "", m3high: r.mag3d_high_depth_m || "", work: r.lidar_workings_100m || "",
+    trap: r.struct_trap || "", trough: /true/i.test(r.struct_magnetite_trough || ""), support: r.struct_connected_support || "",
+    ca: r.ca_class || "", hit: r.expected_hit_rate || "", hsi: r.hsi_minerals_pct || "",
+    fz: r.fuzzy_priority || "", fzv: r.fuzzy_vs_points || "", lpct: r.learned_pct || "", lup: r.learned_raises || "", ldn: r.learned_lowers || ""})).filter(t => Number.isFinite(t.lat));
+  const sg = await txt("Structures.geojson");
+  P.structures = [];
+  if (sg) { try { JSON.parse(sg).features.forEach(f => { const g = f.geometry; if (!g) return;
+    const lines = g.type === "LineString" ? [g.coordinates] : g.type === "MultiLineString" ? g.coordinates : [];
+    lines.forEach(c => P.structures.push({source: f.properties.source, trough: !!f.properties.trough, pts: c.map(([x, y]) => [y, x])})); }); } catch (e) {} }
+  const tr = await txt("Structural_traps.csv");
+  P.traps = tr ? parseCSV(tr).map(r => ({type: r.type, status: r.status, lat: +r.lat, lon: +r.lon})).filter(p => Number.isFinite(p.lat)) : [];
+  const ow = await txt("Old_workings.csv");
+  P.workings = ow ? parseCSV(ow).map(r => ({type: r.type, length_m: r.length_m, lat: +r.lat, lon: +r.lon})).filter(p => Number.isFinite(p.lat)) : [];
+  const bc = await txt("Claim_beacons.csv");
+  if (bc) { const B = parseCSV(bc); P.claim = B.map(b => utm2ll(+b.X, +b.Y, zone, P.south)); P.beaconNames = B.map(b => b.beacon); }
+  const pr = {}; const pcsv = await txt("Drill_hole_priority.csv");
+  if (pcsv) parseCSV(pcsv).forEach(r => pr[r.HOLEID] = r);
+  const dc = await txt("Drill_collars.csv");
+  P.collars = dc ? parseCSV(dc).map(r => { const [lat, lon] = utm2ll(+r.EAST, +r.NORTH, zone, P.south), p = pr[r.HOLEID] || {};
+    const az = +r.AZIMUTH, dip = Math.abs(+r.DIP), len = +r.LENGTH, h = len * Math.cos(dip * Math.PI / 180);
+    const eoh = utm2ll(+r.EAST + h * Math.sin(az * Math.PI / 180), +r.NORTH + h * Math.cos(az * Math.PI / 180), zone, P.south);
+    return {id: r.HOLEID, target: r.TARGET, lat, lon, x: Math.round(+r.EAST * 10) / 10, y: Math.round(+r.NORTH * 10) / 10, rl: r.RL ? Math.round(+r.RL) : "",
+      az: Math.round(az), dip: Math.round(dip), len: Math.round(len), purpose: r.PURPOSE, stage: (r.STAGE || "").split(" –")[0], eoh,
+      pri: p.PRIORITY_ORDER ? +p.PRIORITY_ORDER : null, conf: p.CONFIDENCE || "", method: p.METHOD || r.TYPE || "RC"}; }) : [];
+  if (Object.keys(pr).length) Object.values(pr).forEach(p => { if (!P.collars.find(c => c.id === p.HOLEID) && p.EAST) {
+    const [lat, lon] = utm2ll(+p.EAST, +p.NORTH, zone, P.south); const az = +p.AZIMUTH, dip = Math.abs(+p.DIP), len = +p.LENGTH, h = len * Math.cos(dip * Math.PI / 180);
+    P.collars.push({id: p.HOLEID, target: p.TARGET, lat, lon, x: +p.EAST, y: +p.NORTH, az: Math.round(az), dip: Math.round(dip), len: Math.round(len),
+      eoh: utm2ll(+p.EAST + h * Math.sin(az * Math.PI / 180), +p.NORTH + h * Math.cos(az * Math.PI / 180), zone, P.south), pri: +p.PRIORITY_ORDER, conf: p.CONFIDENCE, method: p.METHOD, stage: (p.STAGE || "").split(" –")[0]}); } });
+  const pb = await txt("Pegging_beacons.csv");
+  P.pegs = pb ? parseCSV(pb).map(r => ({id: `${r.block}-${r.beacon}`, block: r.block, beacon: r.beacon, lat: +r.latitude, lon: +r.longitude})).filter(p => Number.isFinite(p.lat)) : [];
+  const nm = await txt("Nearby_mines.csv");
+  P.mines = nm ? parseCSV(nm).map(r => ({id: r.name, name: r.name, commodity: r.commodity, lat: +r.lat, lon: +r.lon, accuracy_m: r.accuracy_m, source: r.source,
+    production: r.production, dist_km: +r.dist_km})).filter(p => Number.isFinite(p.lat)) : [];
+  const zc = await txt("Strike_projection_zones.csv");
+  P.zones = zc ? parseCSV(zc).map(r => ({zone: r.zone, lat: +r.lat, lon: +r.lon, why: r.why})).filter(p => Number.isFinite(p.lat)) : [];
+  const old = (await DB.all("projects")).find(p => p.name === P.name);
+  if (old) { P.id = old.id; toast(`Updated ${P.name} – your records are kept`); } else toast(`Loaded ${P.name}: ${P.targets.length} targets, ${P.collars.length} collars`);
+  await DB.put("projects", P);
+  await setProject(P.id); fitClaim(); show("map");
+}
+$("#pkg").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) importPackage(f); };
+
+async function setProject(id) {
+  S.proj = id ? await DB.get("projects", id) : null; LS.set("project", id);
+  $("#ptitle").innerHTML = S.proj ? `${esc(S.proj.name)}<small>${S.proj.targets.length} targets · ${S.proj.collars.length} collars · UTM ${S.proj.zone}${S.proj.south ? "S" : "N"}</small>` : "Tapeza Field<small>No project loaded</small>";
+  S.target = null; $("#navbox").classList.remove("on");
+  await loadRecords();
+}
+
+// ------------------------------------------------------------------ send / export
+async function renderSend() {
+  const ps = await DB.all("projects"), all = await DB.all("records");
+  $("#plist").innerHTML = ps.map(p => `<div class="it" data-pid="${esc(p.id)}"><div class="pill" style="background:${S.proj && p.id === S.proj.id ? "#1F3864" : "#9AA3B2"}">${esc(p.name[0] || "P")}</div>
+    <div class="grow"><b>${esc(p.name)}</b><div class="mute" style="font-size:13px">${p.targets.length} targets · ${all.filter(r => r.project === p.id).length} records · loaded ${esc(p.imported)}</div></div>
+    <button class="btn sm" data-ren="${esc(p.id)}">Rename</button><button class="btn sm warn" data-delp="${esc(p.id)}">Remove</button></div>`).join("") || '<p class="mute">No projects yet.</p>';
+  $$("#plist [data-ren]").forEach(b => b.onclick = async () => { const p = ps.find(x => x.id === b.dataset.ren), n = prompt("Project name", p.name);
+    if (n && n.trim()) { p.name = n.trim(); await DB.put("projects", p); if (S.proj && S.proj.id === p.id) await setProject(p.id); renderSend(); } });
+  $$("#plist [data-pid]").forEach(e => e.onclick = ev => { if (ev.target.dataset.delp || ev.target.dataset.ren) return; setProject(e.dataset.pid).then(() => { fitClaim(); show("map"); }); });
+  $$("#plist [data-delp]").forEach(b => b.onclick = async () => { const n = all.filter(r => r.project === b.dataset.delp).length;
+    if (!confirm(n ? `Remove this project and its ${n} records from the phone? Send them to Tapeza first.` : "Remove this project from the phone?")) return;
+    for (const r of all.filter(r => r.project === b.dataset.delp)) { for (const p of r.photos || []) await DB.del("photos", p); await DB.del("records", r.id); }
+    await DB.del("projects", b.dataset.delp); if (S.proj && S.proj.id === b.dataset.delp) await setProject(null); renderSend(); });
+  const c = k => S.records.filter(r => r.kind === k).length;
+  $("#sendstats").innerHTML = [["Checks", c("check")], ["Samples", c("sample")], ["Strike/dip", c("measure")], ["Workings", c("working")], ["Pegs", c("peg")],
+    ["Photos", S.records.reduce((a, r) => a + (r.photos?.length || 0), 0)]].map(([k, n]) => `<div class="card" style="margin:0;padding:10px;text-align:center"><div class="stat">${n}</div><div class="mute" style="font-size:13px">${k}</div></div>`).join("");
+  $("#s-name").value = settings.name; $("#s-prefix").value = settings.prefix; $("#s-coord").value = settings.coord; $("#s-avg").value = settings.avg;
+}
+["name", "prefix", "coord", "avg"].forEach(k => $("#s-" + k).onchange = e => { settings[k] = e.target.value; saveSettings(); if (k === "coord" && S.me) onPos({coords: {latitude: S.me.lat, longitude: S.me.lon, accuracy: S.me.acc, altitude: S.me.alt}, timestamp: Date.now()}); });
+
+function circMeanStrike(a) {   // axial mean of strikes (0–180)
+  const s = a.reduce((t, x) => t + Math.sin(2 * x * Math.PI / 180), 0), c = a.reduce((t, x) => t + Math.cos(2 * x * Math.PI / 180), 0);
+  return ((Math.atan2(s, c) * 90 / Math.PI) + 360) % 180;
+}
+async function buildZip() {
+  const P = S.proj, R = S.records, zone = P.zone, south = P.south;
+  const U = r => r.lat != null ? ll2utm(r.lat, r.lon, zone) : [null, null];
+  const z = new JSZip(), date = today(), slug = P.name.replace(/[^A-Za-z0-9]+/g, "_");
+  const latestCheck = {};
+  R.filter(r => r.kind === "check").sort((a, b) => a.time > b.time ? 1 : -1).forEach(r => latestCheck[r.target] = r);
+  const st = Object.values(latestCheck).map(r => ({target_id: r.target, status: r.status, result: (STATUS.find(s => s[0] === r.status) || [0, ""])[1],
+    assay: r.assay ?? "", notes: [r.rock, (r.alt || []).join("; "), r.notes].filter(Boolean).join(" | "), date: r.time.slice(0, 10)}));
+  z.file("edits/Target_field_status.csv", toCSV(["target_id", "status", "result", "assay", "notes", "date"], st));
+  z.file("field_results.csv", toCSV(["target_id", "result", "date", "method", "notes"],
+    st.filter(s => s.result).map(s => ({target_id: s.target_id, result: s.result, date: s.date, method: "field check (Tapeza Field)", notes: s.notes}))));
+  const checks = R.filter(r => r.kind === "check").map(r => { const [x, y] = U(r); return {id: r.id, target_id: r.target, status: r.status, rock: r.rock,
+    alteration: (r.alt || []).join("; "), quartz_vein_pct: r.vein ?? "", sulphide_pct: r.sul ?? "", old_workings: r.oldwork ? "yes" : "", outcrop: r.outcrop ? "yes" : "",
+    assay: r.assay ?? "", easting: x?.toFixed(1) ?? "", northing: y?.toFixed(1) ?? "", latitude: r.lat?.toFixed(7) ?? "", longitude: r.lon?.toFixed(7) ?? "",
+    gps_accuracy_m: r.acc ? Math.round(r.acc) : "", notes: r.notes, photos: (r.photos || []).map(p => `photos/${p}.jpg`).join("; "), by: r.by, date: r.time}; });
+  z.file("field/Target_checks.csv", toCSV(Object.keys(checks[0] || {id: 0, target_id: 0, status: 0}), checks));
+  const meas = R.filter(r => r.kind === "measure").map(r => { const [x, y] = U(r); return {id: r.id, target_id: r.target, type: r.mtype, strike: r.strike, dip: r.dip,
+    dip_direction: r.ddir ?? "", easting: x?.toFixed(1), northing: y?.toFixed(1), latitude: r.lat?.toFixed(7), longitude: r.lon?.toFixed(7), notes: r.notes, by: r.by, date: r.time}; });
+  z.file("field/Measurements.csv", toCSV(["id", "target_id", "type", "strike", "dip", "dip_direction", "easting", "northing", "latitude", "longitude", "notes", "by", "date"], meas));
+  // strike and dip per target for the drill design: veins, shears and contacts before foliation
+  const di = [];
+  const byT = {}; R.filter(r => r.kind === "measure" && r.target).forEach(r => (byT[r.target] = byT[r.target] || []).push(r));
+  Object.entries(byT).forEach(([t, ms]) => { const pref = ms.filter(m => ["Vein", "Shear", "Contact", "Fault"].includes(m.mtype)); const use = pref.length ? pref : ms;
+    const s = circMeanStrike(use.map(m => m.strike)), dip = use.reduce((a, m) => a + m.dip, 0) / use.length;
+    const dd = use[use.length - 1].ddir != null ? use[use.length - 1].ddir : (s + 90) % 360;
+    di.push({target_id: t, strike: s.toFixed(0), dip: dip.toFixed(0), dip_direction: Math.round(dd), source: `${use.length} field measurement(s): ${[...new Set(use.map(m => m.mtype))].join(", ")}`}); });
+  z.file("Design_inputs.csv", toCSV(["target_id", "strike", "dip", "dip_direction", "source"], di));
+  const smp = R.filter(r => r.kind === "sample").map(r => { const [x, y] = U(r); return {sample_id: r.sid, type: r.stype, target_id: r.target, easting: x?.toFixed(1), northing: y?.toFixed(1),
+    latitude: r.lat?.toFixed(7), longitude: r.lon?.toFixed(7), gps_accuracy_m: r.acc ? Math.round(r.acc) : "", elevation_m: r.alt ? Math.round(r.alt) : "",
+    from_m: r.from ?? "", to_m: r.to ?? "", weight_kg: r.wt ?? "", rock: r.rock, assay: r.assay ?? "", description: r.notes, collected_by: r.by, date: r.time,
+    photos: (r.photos || []).map(p => `photos/${p}.jpg`).join("; ")}; });
+  z.file("field/Samples.csv", toCSV(["sample_id", "type", "target_id", "easting", "northing", "latitude", "longitude", "gps_accuracy_m", "elevation_m", "from_m", "to_m", "weight_kg", "rock", "assay", "description", "collected_by", "date", "photos"], smp));
+  // workings and pegs for the drill design checks (same columns the drill design report reads)
+  const ex = R.filter(r => ["working", "peg"].includes(r.kind)).map(r => { const [x, y] = U(r);
+    const type = r.kind === "working" ? (r.wtype === "Drill hole (as found)" ? "hole" : "working: " + r.wtype.toLowerCase()) : "peg: " + r.ptype.toLowerCase().replace(/drill /g, "").replace(/\bholes?\b/g, "");
+    return {"Hole ID": r.label, Easting: x?.toFixed(1), Northing: y?.toFixed(1), Type: type, Note: [r.notes, r.depth ? `${r.depth} m` : "", r.strike != null ? `reef strike ${r.strike}°` : "", `GPS ±${Math.round(r.acc || 0)} m`].filter(Boolean).join("; ")}; });
+  z.file("design/Existing_holes_from_phone.csv", toCSV(["Hole ID", "Easting", "Northing", "Type", "Note"], ex));
+  const feats = R.filter(r => r.lat != null).map(r => ({type: "Feature", geometry: {type: "Point", coordinates: [+r.lon.toFixed(7), +r.lat.toFixed(7)]},
+    properties: {name: r.label || KIND[r.kind][0], type: KIND[r.kind][0], target: r.target || "", status: r.status || "", sample: r.sid || "",
+      detail: r.mtype ? `${r.mtype} ${r.strike}/${r.dip}` : (r.wtype || r.ptype || r.stype || ""), notes: r.notes || "", gps_m: Math.round(r.acc || 0), by: r.by || "", date: r.time}}));
+  z.file("edits/Phone_field_points.geojson", JSON.stringify({type: "FeatureCollection", name: "Phone field points", features: feats}, null, 1));
+  let nph = 0;
+  for (const r of R) for (const p of r.photos || []) { const ph = await DB.get("photos", p); if (ph) { z.file(`field/photos/${p}.jpg`, ph.blob); nph++; } }
+  z.file("tapeza_field.json", JSON.stringify({app: "Tapeza Field", version: VERSION, project: P.name, project_id: P.id, utm_zone: zone, south,
+    exported: nowStamp(), by: settings.name, counts: {checks: checks.length, samples: smp.length, measurements: meas.length, workings_pegs: ex.length, photos: nph}}, null, 1));
+  z.file("README.txt", `Tapeza Field export – ${P.name} – ${nowStamp()}\r\nIn Tapeza: Field > Import phone field data... and choose this ZIP.\r\n` +
+    `Coordinates: WGS 84 / UTM zone ${zone}${south ? "S" : "N"} (easting, northing) and latitude/longitude.\r\n`);
+  const blob = await z.generateAsync({type: "blob", compression: "DEFLATE"});
+  return {blob, name: `Tapeza_field_${slug}_${date}.zip`, n: R.length};
+}
+$("#b-share").onclick = async () => {
+  if (!S.proj) return toast("Load a project first");
+  if (!S.records.length) return toast("Nothing recorded yet");
+  $("#sendmsg").textContent = "Making the ZIP…";
+  const {blob, name, n} = await buildZip();
+  const f = new File([blob], name, {type: "application/zip"});
+  if (navigator.canShare && navigator.canShare({files: [f]})) {
+    try { await navigator.share({files: [f], title: name, text: `Tapeza field data – ${S.proj.name}`}); $("#sendmsg").textContent = `Shared ${name} (${n} records).`; return; }
+    catch (e) { if (e.name === "AbortError") { $("#sendmsg").textContent = ""; return; } }
+  }
+  download(blob, name); $("#sendmsg").textContent = `Sharing is not available here, so the ZIP was saved: ${name}`;
+};
+$("#b-save").onclick = async () => {
+  if (!S.proj || !S.records.length) return toast("Nothing recorded yet");
+  const {blob, name, n} = await buildZip(); download(blob, name); $("#sendmsg").textContent = `Saved ${name} (${n} records) to Downloads.`;
+};
+function download(blob, name) { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000); }
+
+// ------------------------------------------------------------------ offline map tiles
+function tilesFor(b, z) {
+  const t = (lat, lon) => [Math.floor((lon + 180) / 360 * 2 ** z), Math.floor((1 - Math.log(Math.tan(lat * Math.PI / 180) + 1 / Math.cos(lat * Math.PI / 180)) / Math.PI) / 2 * 2 ** z)];
+  const [x0, y0] = t(b.getNorth(), b.getWest()), [x1, y1] = t(b.getSouth(), b.getEast()), out = [];
+  for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) out.push([z, x, y]);
+  return out;
+}
+$("#b-off").onclick = async () => {
+  if (!S.proj) return toast("Load a project first");
+  if (!navigator.serviceWorker || !navigator.serviceWorker.controller) { $("#offmsg").textContent = "Open the app once more (or install it) so it can keep map tiles, then try again."; }
+  const pts = S.proj.claim?.length ? S.proj.claim : S.proj.targets.map(t => [t.lat, t.lon]);
+  const pad = +$("#offr").value, c = L.latLngBounds(pts), dLat = pad / 111320, dLon = pad / (111320 * Math.cos(c.getCenter().lat * Math.PI / 180));
+  const b = L.latLngBounds([c.getSouth() - dLat, c.getWest() - dLon], [c.getNorth() + dLat, c.getEast() + dLon]);
+  let list = [];
+  for (let z = 12; z <= 18; z++) { const ts = tilesFor(b, z); if (list.length + ts.length * 2 > 6000) break; list = list.concat(ts); }
+  const urls = [];
+  list.forEach(([z, x, y]) => { urls.push(`https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`);
+    if (z <= 17) urls.push(`https://${"abc"[(x + y) % 3]}.tile.opentopomap.org/${z}/${x}/${y}.png`); });
+  let done = 0, bad = 0, i = 0; const btn = $("#b-off"); btn.disabled = true;
+  const work = async () => { while (i < urls.length) { const u = urls[i++]; try { const r = await fetch(u, {mode: "no-cors"}); if (!r || (r.type !== "opaque" && !r.ok)) bad++; } catch (e) { bad++; }
+    done++; if (done % 10 === 0 || done === urls.length) $("#offmsg").textContent = `Saving map tiles: ${done} of ${urls.length}${bad ? ` (${bad} failed)` : ""}`; } };
+  await Promise.all(Array.from({length: 6}, work));
+  btn.disabled = false; $("#offmsg").textContent = `Map saved for offline use: ${done - bad} tiles (zoom 12–18).` + (bad ? ` ${bad} could not be fetched – try again with better signal.` : "");
+};
+
+// ------------------------------------------------------------------ install and service worker
+let deferred = null;
+window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); deferred = e; $("#b-install").hidden = false; });
+$("#b-install").onclick = async () => { if (!deferred) return; deferred.prompt(); await deferred.userChoice; deferred = null; $("#b-install").hidden = true; };
+if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) navigator.serviceWorker.register("sw.js").catch(() => {});
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+
+$("#stlegend").innerHTML = STATUS.map(s => `<div class="it"><div class="pill" style="background:#fff;border:5px solid ${s[2]}"></div><div class="grow">${esc(s[0])}</div></div>`).join("") +
+  `<div class="it"><div class="pill" style="background:#D7263D">P1</div><div class="grow">Fill colour = priority (P1 red, P2 orange, P3 yellow); ring = field status</div></div>` +
+  `<div class="it"><div class="pill" style="background:#7B1FA2">MAG</div><div class="grow">Structures: grey = satellite/radar, purple dashed = magnetic fault (tilt), orange = LiDAR, thick blue = magnetite-destruction trough. Press and hold the layers button to hide or show them.</div></div>` +
+  `<div class="it"><div class="pill" style="background:#2E7D32">◆</div><div class="grow">Structural trap: green = releasing bend/step-over, amber = shear sense not set, grey = restraining</div></div>` +
+  `<div class="it"><div class="pill" style="background:#6D4C41">OW</div><div class="grow">Old working found by LiDAR (pit, shaft or trench) – confirm on the ground</div></div>`;
+
+// ------------------------------------------------------------------ start
+(async () => {
+  const ok = await openDB();
+  if (!ok) toast("This browser cannot keep data – records will be lost when the app closes. Use Chrome or Safari.", 6000);
+  const pid = LS.get("project", null), ps = await DB.all("projects");
+  await setProject(pid && ps.find(p => p.id === pid) ? pid : (ps[0]?.id || null));
+  if (S.proj) fitClaim();
+  startGPS();
+  window.TF = {S, DB, ll2utm, utm2ll, buildZip, importPackage, openForm, setProject};
+})();
+}

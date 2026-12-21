@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tapeza Field</title>
+<meta name="description" content="Field companion for Tapeza exploration targeting: navigate to targets and drill collars, record field checks, samples, pegs and old workings offline, and send them back to Tapeza.">
+<meta name="theme-color" content="#1F3864">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Tapeza">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="vendor/leaflet.css">
+<style>
+:root{--navy:#1F3864;--navy2:#2B4A80;--gold:#E0B43C;--bg:#F4F6FA;--card:#fff;--ink:#14213D;--mute:#5B6475;--line:#D9DEE8;
+--hit:#00A651;--miss:#222;--inc:#FFB300;--wait:#1E88E5;--drop:#8D6E63;--nv:#9AA3B2;--p1:#D7263D;--p2:#F28C28;--p3:#F2D02B;
+--safe-b:env(safe-area-inset-bottom,0px);--safe-t:env(safe-area-inset-top,0px)}
+@media (prefers-color-scheme:dark){:root{--bg:#0E1525;--card:#18223A;--ink:#E8ECF4;--mute:#A3ADC2;--line:#2C3956;--miss:#ddd}}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0}
+body{font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--ink);overflow:hidden}
+button,select,input,textarea{font:inherit;color:inherit}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+#top{position:fixed;inset:0 0 auto 0;padding:calc(var(--safe-t) + 8px) 12px 8px;background:var(--navy);color:#fff;display:flex;gap:10px;align-items:center;z-index:1000}
+#top h1{font-size:17px;margin:0;font-weight:650;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#top small{display:block;font-weight:400;opacity:.8;font-size:12px}
+#gps{font-size:12px;text-align:right;line-height:1.25;white-space:nowrap}
+#gps b{font-size:13px}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#999;margin-right:4px;vertical-align:middle}
+main{position:fixed;inset:0;padding-top:calc(var(--safe-t) + 54px);padding-bottom:calc(var(--safe-b) + 62px)}
+section.view{position:absolute;inset:calc(var(--safe-t) + 54px) 0 calc(var(--safe-b) + 62px) 0;overflow:auto;display:none;padding:12px}
+section.view.on{display:block}
+#v-map{padding:0;overflow:hidden}
+#map{position:absolute;inset:0;background:#cfd6e0}
+nav{position:fixed;inset:auto 0 0 0;height:calc(62px + var(--safe-b));padding-bottom:var(--safe-b);background:var(--card);border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(5,1fr);z-index:1000}
+nav button{border:0;background:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11.5px;color:var(--mute)}
+nav button svg{width:24px;height:24px}
+nav button.on{color:var(--navy);font-weight:650}
+@media (prefers-color-scheme:dark){nav button.on{color:var(--gold)}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+.card h2{font-size:17px;margin:0 0 8px}
+.card h3{font-size:15px;margin:12px 0 6px}
+.mute{color:var(--mute);font-size:14px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:0 16px;border-radius:11px;border:1px solid var(--line);background:var(--card);font-weight:600;cursor:pointer}
+.btn.pri{background:var(--navy);color:#fff;border-color:var(--navy)}
+.btn.gold{background:var(--gold);color:#1b1b1b;border-color:var(--gold)}
+.btn.warn{color:#B3261E}
+.btn.sm{min-height:36px;padding:0 12px;font-size:14px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.grow{flex:1}
+label.f{display:block;font-size:13.5px;color:var(--mute);margin:10px 0 4px}
+input,select,textarea{width:100%;min-height:44px;padding:9px 11px;border:1px solid var(--line);border-radius:10px;background:var(--bg);font-size:16px}
+textarea{min-height:80px;resize:vertical}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chips label{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:999px;padding:6px 12px;font-size:14px;background:var(--bg)}
+.chips input{width:auto;min-height:0}
+.list .it{display:flex;gap:10px;align-items:center;padding:11px 4px;border-bottom:1px solid var(--line);cursor:pointer}
+.list .it:last-child{border-bottom:0}
+.tag{font-size:12px;border-radius:6px;padding:2px 7px;background:var(--bg);border:1px solid var(--line);white-space:nowrap}
+.pill{width:30px;height:30px;border-radius:50%;flex:none;display:grid;place-items:center;font-size:12px;font-weight:700;color:#fff}
+#navbox{position:absolute;left:10px;right:10px;bottom:24px;z-index:900;background:var(--card);border-radius:16px;box-shadow:0 6px 24px rgba(0,0,0,.25);padding:12px;display:none}
+#navbox.on{display:flex;gap:12px;align-items:center}
+#arrow{width:74px;height:74px;flex:none}
+#navbox .big{font-size:26px;font-weight:700;line-height:1.1}
+#mapbtns{position:absolute;right:10px;top:10px;z-index:900;display:flex;flex-direction:column;gap:8px}
+#mapbtns button{width:46px;height:46px;border-radius:12px;border:0;background:var(--card);box-shadow:0 2px 10px rgba(0,0,0,.25);display:grid;place-items:center}
+#mapbtns svg{width:24px;height:24px}
+#sheet{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:2000;display:none}
+#sheet.on{display:block}
+#sheet .in{position:absolute;inset:auto 0 0 0;max-height:92%;overflow:auto;background:var(--bg);border-radius:18px 18px 0 0;padding:14px 14px calc(var(--safe-b) + 18px)}
+#sheet .grab{width:44px;height:5px;border-radius:3px;background:var(--line);margin:0 auto 10px}
+#toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--safe-b) + 76px);background:#14213D;color:#fff;padding:10px 16px;border-radius:10px;z-index:3000;display:none;max-width:90%;font-size:14px}
+.thumbs{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.thumbs img{width:72px;height:72px;object-fit:cover;border-radius:8px;border:1px solid var(--line)}
+.kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;font-size:14px}
+.kv b{color:var(--mute);font-weight:500}
+.lbl{background:rgba(255,255,255,.92);border:0;border-radius:6px;padding:1px 5px;font-size:11.5px;font-weight:700;color:#14213D;box-shadow:none}
+.lbl::before{display:none}
+.nolbl .lbl.perm{display:none}
+.empty{text-align:center;padding:40px 16px}
+.empty svg{width:72px;height:72px;opacity:.5}
+.stat{font-size:28px;font-weight:700}
+.seg{display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.seg button{flex:1;border:0;background:var(--card);min-height:40px;font-size:14px}
+.seg button.on{background:var(--navy);color:#fff}
+</style>
+</head>
+<body>
+<header id="top">
+  <h1 id="ptitle">Tapeza Field<small>No project loaded</small></h1>
+  <div id="gps"><span class="dot" id="gdot"></span><b id="gacc">GPS off</b><br><span id="gxy"></span></div>
+</header>
+
+<main>
+<section class="view on" id="v-map">
+  <div id="map"></div>
+  <div id="mapbtns">
+    <button id="b-me" aria-label="Go to my position"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="#1E88E5"/><circle cx="12" cy="12" r="8" fill="none" stroke="#1E88E5" stroke-width="2"/></svg></button>
+    <button id="b-claim" aria-label="Show the claim"><svg viewBox="0 0 24 24"><path d="M4 7l6-3 10 4-2 11-12-2z" fill="none" stroke="#C00000" stroke-width="2.2"/></svg></button>
+    <button id="b-layer" aria-label="Change base map"><svg viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5z M3 13l9 5 9-5" fill="none" stroke="#1F3864" stroke-width="2"/></svg></button>
+    <button id="b-add" aria-label="Record here"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="#1F3864" stroke-width="2.6"/></svg></button>
+  </div>
+  <div id="navbox">
+    <svg id="arrow" viewBox="0 0 100 100"><circle cx="50" cy="50" r="46" fill="none" stroke="var(--line)" stroke-width="4"/><g id="arrg"><path d="M50 10 L70 62 L50 52 L30 62 Z" fill="#D7263D"/></g><text x="50" y="94" text-anchor="middle" font-size="11" fill="var(--mute)" id="hdgtxt"></text></svg>
+    <div class="grow">
+      <div class="mute" id="navname"></div>
+      <div class="big" id="navdist">–</div>
+      <div class="mute" id="navbrg"></div>
+      <div class="row" style="margin-top:6px"><button class="btn sm pri" id="nav-rec">Record</button><button class="btn sm" id="nav-info">Details</button><button class="btn sm" id="nav-stop">Stop</button></div>
+    </div>
+  </div>
+</section>
+
+<section class="view" id="v-targets">
+  <div class="row" style="margin-bottom:10px"><input id="tq" placeholder="Search targets, collars, mines" class="grow"></div>
+  <div class="seg" id="tseg" style="margin-bottom:10px"><button data-k="t" class="on">Targets</button><button data-k="c">Drill collars</button><button data-k="o">Other</button></div>
+  <div class="card list" id="tlist"></div>
+</section>
+
+<section class="view" id="v-record">
+  <div class="card">
+    <h2>Record in the field</h2>
+    <p class="mute" style="margin:0 0 10px">Each record takes your GPS position. Stand on the spot, wait for good accuracy, or use <b>Average GPS</b> for beacons and collars.</p>
+    <div class="grid2">
+      <button class="btn pri" data-new="check">Target check</button>
+      <button class="btn pri" data-new="sample">Sample</button>
+      <button class="btn" data-new="measure">Strike / dip</button>
+      <button class="btn" data-new="working">Old working</button>
+      <button class="btn" data-new="peg">Peg / beacon</button>
+      <button class="btn" data-new="point">Other point</button>
+    </div>
+  </div>
+  <div class="card"><h2 style="display:flex;justify-content:space-between"><span>Recorded</span><span class="mute" id="rcount"></span></h2>
+    <div class="seg" id="rseg" style="margin-bottom:6px"><button data-k="" class="on">All</button><button data-k="check">Checks</button><button data-k="sample">Samples</button><button data-k="pt">Points</button></div>
+    <div class="list" id="rlist"></div></div>
+</section>
+
+<section class="view" id="v-send">
+  <div class="card">
+    <h2>Send to Tapeza</h2>
+    <p class="mute" style="margin-top:0">Makes one ZIP for the desktop: target field status, hits and misses for learning, strike and dip for the drill design, samples, old workings and pegs for the drill checks, all points and photos. In Tapeza: <b>Field › Import phone field data…</b></p>
+    <div class="grid3" style="margin:10px 0" id="sendstats"></div>
+    <div class="row"><button class="btn gold grow" id="b-share">Share ZIP (WhatsApp, email…)</button><button class="btn grow" id="b-save">Save ZIP</button></div>
+    <p class="mute" id="sendmsg" style="margin-bottom:0"></p>
+  </div>
+  <div class="card">
+    <h2>Projects</h2>
+    <p class="mute" style="margin-top:0">Load the <b>Phone_package.zip</b> from Tapeza (sent by WhatsApp or email, or copied to the phone).</p>
+    <label class="btn pri" style="width:100%">Load Phone_package.zip<input type="file" id="pkg" accept=".zip,application/zip" hidden></label>
+    <div class="list" id="plist" style="margin-top:8px"></div>
+  </div>
+  <div class="card">
+    <h2>Map for offline use</h2>
+    <p class="mute" style="margin-top:0">Saves satellite and topographic map tiles around the claim while you have signal.</p>
+    <div class="row"><select id="offr" style="width:auto"><option value="1000">Claim + 1 km</option><option value="3000">Claim + 3 km</option></select><button class="btn grow" id="b-off">Save map tiles</button></div>
+    <p class="mute" id="offmsg" style="margin-bottom:0"></p>
+  </div>
+  <div class="card">
+    <h2>Settings</h2>
+    <label class="f">Your name (on every record)</label><input id="s-name" autocomplete="name">
+    <label class="f">Sample number prefix</label><input id="s-prefix" placeholder="e.g. LUL">
+    <label class="f">Coordinates shown</label><select id="s-coord"><option value="utm">UTM (easting, northing)</option><option value="ll">Latitude, longitude</option></select>
+    <label class="f">GPS averaging time (seconds)</label><input id="s-avg" type="number" min="5" max="120" value="20">
+    <div class="row" style="margin-top:12px"><button class="btn" id="b-compass">Turn on compass</button><button class="btn" id="b-install" hidden>Install app</button></div>
+    <p class="mute" style="margin-bottom:0">Tapeza Field 1.0 · records stay on this phone until you send them. Install: Android Chrome menu › <b>Add to Home screen</b>; iPhone Safari › Share › <b>Add to Home Screen</b>.</p>
+  </div>
+</section>
+
+<section class="view" id="v-help">
+  <div class="card"><h2>How to use Tapeza Field</h2>
+  <ol style="padding-left:20px;margin:0">
+  <li>In Tapeza on the computer, finish a run; send <b>exports\Phone_package.zip</b> to the phone (WhatsApp, email, USB).</li>
+  <li>Here: <b>Send › Load Phone_package.zip</b>. The claim, targets, drill collars, pegging beacons and nearby mines appear on the map.</li>
+  <li>While you have signal, <b>Save map tiles</b> so the map works without signal.</li>
+  <li><b>Targets</b>: tap one, then <b>Go</b>. The arrow points to it (turn the compass on) with the distance.</li>
+  <li>At the target: <b>Record › Target check</b> – status, rock, alteration, veins, notes, photos, strike and dip.</li>
+  <li>Log <b>samples</b>, <b>old workings</b> and <b>pegs / beacons</b>; use <b>Average GPS</b> for beacons and collars.</li>
+  <li>Back in signal: <b>Send › Share ZIP</b> to yourself, then in Tapeza <b>Field › Import phone field data…</b> Tapeza learns from the hits and misses, uses the strike and dip in the drill design, and checks new holes against workings and pegs.</li></ol>
+  </div>
+  <div class="card"><h2>Status meanings</h2><div class="list" id="stlegend"></div></div>
+</section>
+</main>
+
+<nav id="nav">
+  <button data-v="map" class="on"><svg viewBox="0 0 24 24"><path d="M9 4L3 6v14l6-2 6 2 6-2V4l-6 2z M9 4v14 M15 6v14" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>Map</button>
+  <button data-v="targets"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>Targets</button>
+  <button data-v="record"><svg viewBox="0 0 24 24"><path d="M5 19l1-4L16 5l3 3L9 18z M14 7l3 3" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>Record</button>
+  <button data-v="send"><svg viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-2-6z" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>Send</button>
+  <button data-v="help"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M9.5 9.5a2.5 2.5 0 115 0c0 2-2.5 2-2.5 4M12 17h.01" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>Help</button>
+</nav>
+
+<div id="sheet"><div class="in" id="sheetin"></div></div>
+<div id="toast"></div>
+
+<script src="vendor/leaflet.js"></script>
+<script src="vendor/jszip.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
