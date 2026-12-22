@@ -1,7 +1,7 @@
 /* Tapeza Field 1.0 – field companion for Tapeza. Works offline; records stay on the phone until sent. */
 {
 // Tapeza Field – © 2026 Martin January (martinjanuary@gmail.com). All rights reserved.
-const VERSION = "2.8.0";
+const VERSION = "2.8.6";
 document.addEventListener("DOMContentLoaded", () => { const v = document.getElementById("appver"); if (v) v.textContent = VERSION; });
 setTimeout(() => { const v = document.getElementById("appver"); if (v) v.textContent = VERSION; }, 0);
 const $ = s => document.querySelector(s);
@@ -1917,6 +1917,17 @@ function askLocal(q) {
   const P = S.proj, low = q.toLowerCase(), me = S.me ? [S.me.lat, S.me.lon] : null;
   const kv = kbVerified(q, P);
   if (kv) return {a: `${kv.a}\n\nVerified answer – ${kv.by || "Martin January"}, ${kv.at || ""}`};
+  if (/\b(learn\w*|lessons?|signals?|hit rate|what works|worked|work best|field results say|hits? and miss\w*)\b/.test(low)) {
+    const LL = LS.get("lessons", []), name = P ? (P.name || "").toLowerCase() : "";
+    const x = LL.find(l => name && (l.project || "").toLowerCase() === name) || (P ? null : LL[0]);
+    if (x) return {a: x.lines.slice(0, 3).join("\n") + `\n\nSource: ${x.project} field results (learned on the laptop)`};
+    if (P) return {a: "No field results learned for this project yet – record target checks and send them to the laptop."};
+  }
+  if (/\b(gps|gnss|location|position)\b/.test(low) &&/\b(accura\w*|precis\w*|error|reliab\w*|good|garmin|compare\w*|other)\b/.test(low))
+    return {a: `Tapeza Field uses your phone's own GPS${S.me ? ` – right now ± ${Math.round(S.me.acc)} m` : ""} (shown under the GPS dot).\n`
+      + `Phones: typically within about 5 m under open sky; worse near trees, buildings and in valleys.\n`
+      + `Handheld GPS units do about the same in open ground. Wait for ± under 5 m before recording; for pegging use a surveyor's GPS.\n\n`
+      + `Source: GPS.gov (GPS accuracy)`};
   const src = P ? `Source: this phone's copy of ${P.name}${P.received ? " (" + String(P.received).slice(0, 10) + ")" : ""}` : "";
   const dist = t => me ? distBrg(me, [t.lat, t.lon]) : null;
   const tinfo = t => { const d = dist(t); return `${t.id} – Priority ${t.priority}, ${statusOf(t.id).toLowerCase()}` + (d ? `, ${fmtDist(d[0])} ${compass(d[1])}` : ""); };
@@ -1941,6 +1952,10 @@ function askLocal(q) {
   }
   if (/\b(shortest|route|order|plan|cover|visit all)\b/.test(low)) return {a: "Opening the route plan – it works out the shortest order from where you stand.", act: () => { show("targets"); planSheet(); }};
   if (/\b(best|first|priorit|most promising|which targets?|start)\b/.test(low)) {
+    const LL = (LS.get("lessons", []).find(l => P && (l.project || "").toLowerCase() === (P.name || "").toLowerCase()) || {lines: []}).lines;
+    const nb = (LL.find(l => /^Next targets the learning picked/.test(l)) || "").replace(/^.*?:\s*/, "").replace(/\.$/, "").split(/,\s*/).filter(Boolean);
+    const open = new Set(left.map(t => t.id.toUpperCase())), pick = nb.filter(id => open.has(id.toUpperCase()));
+    if (pick.length) return {a: "Best next, learned from your field results:\n" + pick.slice(0, 3).map((id, i) => `${i + 1}. ${id}`).join("\n") + "\n\nSource: field learning on the laptop", go: pick[0]};
     const L = left.slice().sort((a, b) => a.priority - b.priority || (a.rank || 99) - (b.rank || 99)).slice(0, 6);
     return {a: L.length ? "Targets still to check, best first:\n" + L.map(tinfo).join("\n") + "\n\n" + src : "Every target here has a record."};
   }
@@ -1962,18 +1977,60 @@ function askLocal(q) {
   if (g.length && /\b(how|where|what|can i|button|app)\b/.test(low)) return {a: g.slice(0, 2).map(x => `${x.h} – ${x.b}`).join("\n\n") + "\n\nSource: the Tapeza Field guide"};
   return {a: "I can't answer that from this phone's copy of the project. Send it to the Tapeza Assistant on the laptop – it has the full data, the road maps and Martin's earlier answers.", send: true};
 }
+const RSTOP = new Set("tapeza app application phone field market compared compare other".split(" "));
+async function wikiResearch(q, force) {
+  if (/\b(price|prices|today|current|currently|now|latest|news|weather|rain|exchange rate|cost|costs|tax|royalt\w*|law|licen[cs]e fee)\b/i.test(q)) return null;
+  const qw = [...kbWords(q)].filter(w => w.length > 2 && !RSTOP.has(w)); if (!qw.length) return null;
+  // peer-reviewed publications only (OpenAlex): one abstract sentence per paper, quoted as written, with authors, year, journal and DOI
+  const need = force ? 1 : qw.length > 1 ? Math.max(2, Math.ceil(qw.length / 2)) : 1;
+  const r = await (await fetch("https://api.openalex.org/works?per-page=12&filter=has_abstract:true&select=title,doi,publication_year,authorships,primary_location,abstract_inverted_index,type&search="
+    + encodeURIComponent(qw.join(" ")))).json();
+  const found = [];
+  for (const w of r.results || []) {
+    if (w.type && !["article", "review", "book-chapter", "report", "dissertation"].includes(w.type)) continue;
+    const pos = []; Object.entries(w.abstract_inverted_index || {}).forEach(([word, ps]) => ps.forEach(p => pos.push([p, word])));
+    const text = pos.sort((a, b) => a[0] - b[0]).map(x => x[1]).join(" ");
+    const sents = text.split(/(?<=[.!?])\s+(?=[A-Z0-9])/).map(s => s.trim()).filter(s => s.length >= 50 && s.length <= 420);
+    const tw = kbWords(w.title || ""); let best = null;
+    sents.forEach((s, i) => { const sw = kbWords(s), m = x => sw.has(x) || (x.length > 6 && [...sw].some(y => y.startsWith(x.slice(0, 6))));
+      const hit = new Set(qw.filter(x => m(x) || tw.has(x))), ins = qw.filter(m).length;
+      if (hit.size >= need && ins) { const sc = hit.size + ins * 0.5 + (i < 3 ? 0.3 : 0); if (!best || sc > best.sc) best = {sc, s}; } });
+    if (best) { const au = (w.authorships || []).map(a => (a.author || {}).display_name || "").filter(Boolean);
+      const src = ((w.primary_location || {}).source || {}).display_name || "";
+      found.push({sc: best.sc, s: best.s, line: `“${best.s}” – ${au.length ? au[0].split(" ").pop() : "Anon."}${au.length > 1 ? " et al." : ""} (${w.publication_year || ""})${src ? ", " + src : ""}${w.doi ? " " + w.doi : ""}`}); }
+  }
+  if (!found.length) return null;
+  found.sort((a, b) => b.sc - a.sc); const top = found.slice(0, 2);
+  ASK.refs = top.map(x => x.line);                         // the full reference and the original sentence, shown when asked
+  return top.map(x => plainWords(x.s)).join("\n") + `\n\nSource: ${top.length} peer-reviewed publication${top.length > 1 ? "s" : ""} – ask “which publication?” for the reference.`;
+}
+const PLAINW = [[/\butili[sz](e|es|ed|ing)\b/gi, "us$1"], [/\bapproximately\b/gi, "about"], [/\bdemonstrat(e|es|ed)\b/gi, "show$1"], [/\bfacilitat(e|es|ed)\b/gi, "help$1"],
+  [/\bsubsequently\b/gi, "later"], [/\bin order to\b/gi, "to"], [/\ba number of\b/gi, "several"], [/\bprior to\b/gi, "before"], [/\bnumerous\b/gi, "many"],
+  [/\bin the vicinity of\b/gi, "near"], [/\bdue to the fact that\b/gi, "because"], [/\bthe majority of\b/gi, "most"]];
+const OPENW = /^(in (this|the present) (study|paper|work|contribution),?\s*|here,?\s*we\s+(show|report|present|demonstrate|find)\s+(that\s+)?|we\s+(show|report|find|demonstrate|suggest|propose|argue)\s+that\s+|our (results|data|findings) (show|suggest|indicate|demonstrate)\s+that\s+|(this|the) (study|paper|work) (shows|demonstrates|suggests|reveals|indicates)\s+that\s+|(the )?results (show|suggest|indicate|demonstrate|reveal)\s+that\s+|it (is|was) (found|shown|suggested) that\s+)/i;
+function plainWords(s) {                                   // the same statement in plainer words; numbers, minerals, places and findings untouched
+  let t = s.replace(/\s*\((?:[^()]*?\d{4}[^()]*?|[^()]*?et al\.?[^()]*?|e\.g\.[^()]*|i\.e\.[^()]*)\)/g, "").replace(/\s*\[[\d,\s–-]+\]/g, "");
+  for (let k = 0; k < 3; k++) { const t2 = t.replace(OPENW, "").trim(); if (t2 === t) break; t = t2; }
+  PLAINW.forEach(([a, b]) => { t = t.replace(a, b); });
+  t = t.replace(/\s{2,}/g, " ").trim(); return t ? t[0].toUpperCase() + t.slice(1) : s;
+}
 function openAsk() {
   const draw = () => {
     $("#askv").innerHTML = ASK.log.map((x, i) => `<div style="text-align:right;margin:6px 0"><span style="background:#E6EEF8;border-radius:10px;padding:6px 10px;display:inline-block">${esc(x.q)}</span></div>
       <div style="margin:6px 0"><div style="background:#EAF5EE;border-radius:10px;padding:8px 10px;display:inline-block;max-width:92%">🤖 ${esc(x.a).replace(/\n/g, "<br>")}
       ${x.go ? `<div><button class="btn sm pri" data-ago="${esc(x.go)}" style="margin-top:6px">Go to ${esc(x.go)}</button></div>` : ""}
       ${x.send ? `<div><button class="btn sm" data-asend="${i}" style="margin-top:6px">Send to the Tapeza Assistant</button></div>` : ""}
-      ${x.fb ? `<div class="mute" style="font-size:12px;margin-top:6px">${esc(x.fb)}</div>` : `<div style="margin-top:6px;display:flex;gap:6px"><button class="btn sm" data-afb="${i}:1">👍</button><button class="btn sm" data-afb="${i}:-1">👎</button>${isAdmin() ? `<button class="btn sm" data-afix="${i}">✎ Correct</button>` : ""}</div>`}</div></div>`).join("")
+      ${x.fb ? `<div class="mute" style="font-size:12px;margin-top:6px">${esc(x.fb)}</div>` : `<div style="margin-top:6px;display:flex;gap:6px"><button class="btn sm" data-afb="${i}:1">👍</button><button class="btn sm" data-afb="${i}:-1">👎</button>${isAdmin() ? `<button class="btn sm" data-afix="${i}">✎ Correct</button>` : ""}<button class="btn sm" data-asrch="${i}">🔎 Search</button></div>`}</div></div>`).join("")
       || '<p class="mute">Ask about this project: a target (“T14”), the nearest target, which to do first, progress, the survey lines, the reports – or how to do something in the app. Answers come from this phone, even without signal.</p>';
     $("#askv").scrollTop = 1e6;
     $$("#askv [data-ago]").forEach(b => b.onclick = () => goTo("t", b.dataset.ago));
     $$("#askv [data-afb]").forEach(b => b.onclick = () => { const [i, v] = b.dataset.afb.split(":").map(Number), x = ASK.log[i];
       x.fb = v > 0 ? "👍 Thanks – Tapeza learns from this." : "👎 Marked wrong – the laptop assistant will look again."; askFeedback(x, v); draw(); });
+    $$("#askv [data-asrch]").forEach(b => b.onclick = async () => { const x = ASK.log[+b.dataset.asrch];
+      if (!navigator.onLine) return toast("Searching needs signal");
+      const y = {q: "🔎 " + x.q, a: "Searching the verified references…"}; ASK.log.push(y); draw();
+      const w = await wikiResearch(x.q, true).catch(() => null);
+      y.a = w || "Nothing clear found in the verified references – try other words."; draw(); });
     $$("#askv [data-afix]").forEach(b => b.onclick = () => { const x = ASK.log[+b.dataset.afix], t = prompt("The right answer:", x.a.split("\n\n")[0]);
       if (t && t.trim()) { x.fb = "✎ Your correction is now the verified answer."; askFeedback(x, -1, t.trim() + "\n\nSource: correction by Martin January"); draw(); } });
     $$("#askv [data-asend]").forEach(b => b.onclick = async () => { const x = ASK.log[+b.dataset.asend];
@@ -1984,7 +2041,16 @@ function openAsk() {
   openSheet(`<h2 style="margin:0 0 6px">🤖 Ask Tapeza</h2><div id="askv" style="max-height:56vh;overflow:auto"></div>
     <div class="chips" style="margin:8px 0">${["Nearest target", "Which first?", "Progress", "Shortest route", "Survey lines"].map(c => `<button class="btn sm" data-aq="${c}">${c}</button>`).join(" ")}</div>
     <div style="display:flex;gap:8px"><input id="askin" placeholder="Ask a question" style="flex:1"><button class="btn pri" id="askgo">Ask</button></div>`);
-  const ask = q => { q = (q || $("#askin").value).trim(); if (!q) return; const r = askLocal(q); ASK.log.push(Object.assign({q}, r)); $("#askin").value = ""; draw(); if (r.act) setTimeout(r.act, 700); };
+  const ask = async q => { q = (q || $("#askin").value).trim(); if (!q) return;
+    if (ASK.refs && ASK.refs.length && q.length < 120 && /\b(which|what) (publication|paper|journal|article|study|reference|source)\b|\bwho (wrote|said|published)\b|\bauthors?\b|\breferences?\b|\bcitations?\b|\bdoi\b/i.test(q)) {
+      ASK.log.push({q, a: ASK.refs.join("\n\n")}); $("#askin").value = ""; return draw(); }
+    let r = askLocal(q); const x = Object.assign({q}, r); ASK.log.push(x); $("#askin").value = ""; draw(); if (r.act) setTimeout(r.act, 700);
+    if ((r.send || /^Open a project first/.test(r.a || "")) && navigator.onLine) {                       // not in this phone's data: look it up (a quoted, linked source – nothing made up)
+      x.a = "Looking it up…"; x.send = false; draw();
+      const w = await wikiResearch(q).catch(() => null);
+      if (w) { x.a = w; } else { Object.assign(x, r); }
+      draw();
+    } };
   $("#askgo").onclick = () => ask(); $("#askin").onkeydown = e => { if (e.key === "Enter") ask(); };
   $$("#sheetin [data-aq]").forEach(b => b.onclick = () => ask(b.dataset.aq));
   draw();
@@ -2043,7 +2109,7 @@ function autoLoad(idx) { const v = LS.get("autoload", null); return v === null ?
 async function useList(idx) {
     if (!LS.get("welcomed", "") && (idx.uid || "admin") !== "admin") setTimeout(() => welcome(idx), 900);
     LS.set("dm", idx.dm || []); setTimeout(() => pollChat(false), 1500);
-    LS.set("people", idx.people || []); LS.set("todo", idx.todo || {}); LS.set("listUpdated", idx.updated || ""); LS.set("kb", idx.kb || []);
+    LS.set("people", idx.people || []); LS.set("todo", idx.todo || {}); LS.set("listUpdated", idx.updated || ""); LS.set("kb", idx.kb || []); LS.set("lessons", idx.lessons || []);
     LS.set("syncuid", idx.uid || "admin");
     LS.set("syncuser", idx.user || "");
     LS.set("inbox", idx.inbox ? Object.assign({uid: idx.uid || "admin"}, idx.inbox) : null); renderUp();
