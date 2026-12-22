@@ -1,7 +1,7 @@
 /* Tapeza Field 1.0 – field companion for Tapeza. Works offline; records stay on the phone until sent. */
 {
 // Tapeza Field – © 2026 Martin January (martinjanuary@gmail.com). All rights reserved.
-const VERSION = "2.4.0";
+const VERSION = "2.5.0";
 document.addEventListener("DOMContentLoaded", () => { const v = document.getElementById("appver"); if (v) v.textContent = VERSION; });
 setTimeout(() => { const v = document.getElementById("appver"); if (v) v.textContent = VERSION; }, 0);
 const $ = s => document.querySelector(s);
@@ -277,6 +277,83 @@ async function openProjects() {
     sheetin.querySelectorAll("[data-sw],[data-av]").forEach(o => o.style.display = o.textContent.toLowerCase().includes(t) ? "" : "none"); };
 }
 $("#ptitle").onclick = openProjects;
+
+// ------------------------------------------------------------------ home page and menu
+async function renderHome() {
+  const el = $("#homebox"); if (!el) return;
+  const P = S.proj, ps = await DB.all("projects"), hr = new Date().getHours();
+  const who = (settings.name || (LS.get("syncuid", "") === "admin" ? "Martin" : LS.get("syncuser", "")) || "").split(" ")[0];
+  const greet = (hr < 12 ? "Good morning" : hr < 17 ? "Good afternoon" : "Good evening") + (who ? ", " + who : "");
+  const synced = LS.get("synced", ""), dirty = Object.keys(LS.get("dirty", {})).length;
+  const T = P ? P.targets || [] : [], st = T.map(t => statusOf(t.id));
+  const done = st.filter(x => x !== "Not visited").length, hits = st.filter(x => /hit/.test(x)).length, miss = st.filter(x => /miss/.test(x)).length;
+  let nb = null; if (P && S.me) nb = planNext(P) || nearestToCheck(P, null);
+  const sk = P ? skipped(P) : [];
+  const next = P ? T.filter(t => statusOf(t.id) === "Not visited" && !sk.includes(t.id))
+    .map(t => ({t, d: S.me ? distBrg([S.me.lat, S.me.lon], [t.lat, t.lon])[0] : null}))
+    .sort((a, b) => a.d != null && b.d != null ? a.d * prioW(a.t.priority) - b.d * prioW(b.t.priority) : a.t.priority - b.t.priority || a.t.rank - b.t.rank).slice(0, 3) : [];
+  const unread = chatThreads().reduce((a, t) => a + chatUnread(t.id), 0);
+  const tile = (id, icon, title, sub, dark) => `<button class="htile${dark ? " dark" : ""}" id="${id}">${icon}<b>${title}</b><span>${sub}</span></button>`;
+  const IC = {map: '<svg viewBox="0 0 24 24"><path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z M9 4v14M15 6v14"/></svg>', plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke-width="2.6"/></svg>',
+    tgt: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/></svg>', fold: '<svg viewBox="0 0 24 24"><path d="M3 7h7l2 2h9v10H3z"/></svg>'};
+  el.innerHTML = `<div class="hhead"><div class="hrow"><div class="grow"><b style="font-size:19px">Tapeza Field</b><div style="font-size:12.5px;color:#C9D3E6">${esc(greet)}</div></div>
+      <button class="hchip" id="h-msgtop" aria-label="Messages">💬${unread ? ` <b class="hbadge">${unread}</b>` : ""}</button>
+      <span class="hchip"><span class="dot" style="background:${dirty ? "#FFD166" : "#6EE7A0"}"></span>${synced ? "Synced " + esc(synced.slice(11, 16)) : "Not synced yet"}</span></div>
+    <button class="hproj" id="h-proj">${P ? `<div class="hrow"><div class="pill" style="background:#E7ECF5;color:#1F3864">${esc((P.name || "P")[0])}</div>
+      <div class="grow"><b style="font-size:16.5px">${esc(P.name)}</b><div class="mute" style="font-size:12.5px">${P.field_only ? "field project" : `${esc(P.deposit || "")}${P.deposit ? " · " : ""}${T.length} targets`} · UTM ${P.zone}${P.south ? "S" : "N"}</div></div><span class="hsw">Switch ▾</span></div>
+      ${T.length ? `<div class="hbar"><div style="width:${Math.round(100 * done / T.length)}%"></div></div><div class="mute" style="font-size:12.5px">${done} of ${T.length} targets checked${hits ? ` · ${hits} mineralised` : ""}${miss ? ` · ${miss} barren` : ""}</div>` : ""}`
+      : `<div class="hrow"><div class="grow"><b>No project open</b><div class="mute" style="font-size:12.5px">Tap to choose or load a project</div></div><span class="hsw">Choose ▾</span></div>`}</button></div>
+  <div class="hbody">
+    ${P && T.length ? `<button class="hgo" id="h-go"><div class="hgoic"><svg viewBox="0 0 24 24" style="transform:rotate(${nb ? Math.round(nb.b - (S.heading || 0)) : 40}deg)"><path d="M12 3l6 17-6-4-6 4z"/></svg></div>
+      <div class="grow"><b style="font-size:17px">${nb && nb.n ? "Next stop on your route" : "Go to the nearest target"}</b><div style="font-size:13.5px;color:#FFE3E3">${nb ? `${esc(nb.t.id)} · Priority ${esc(nb.t.priority)} · ${fmtDist(nb.d)} ${compass(nb.b)}` : S.me ? "every target is checked" : "waiting for GPS…"}</div></div><span style="font-size:22px">›</span></button>` : ""}
+    <div class="hgrid">${tile("h-map", IC.map, "Map", "targets, geology, me")}${tile("h-rec", IC.plus, "Record here", "check, sample, photo, draw", true)}
+      ${tile("h-tg", IC.tgt, "Targets", P ? `${T.length - done} still to check` : "–")}${tile("h-pj", IC.fold, "Projects", `${ps.length} on this phone`)}</div>
+    ${next.length ? `<section class="card hnext"><div class="hrow" style="align-items:baseline"><b class="grow">Next to check</b><a href="#" id="h-all">All targets ›</a></div>
+      ${next.map(x => `<div class="hrow hnrow" data-ht="${esc(x.t.id)}"><span class="hnum" style="background:${PCOL[x.t.priority] || "#999"}">${esc(String(x.t.id).replace(/^T/, ""))}</span>
+        <span class="grow"><b>${esc(x.t.id)}</b> · Priority ${esc(x.t.priority)}</span><span class="mute" style="font-size:13px">${x.d != null ? fmtDist(x.d) : ""}</span></div>`).join("")}</section>` : ""}
+    <div class="hgrid4"><button id="h-msg">💬<span>Messages${unread ? ` <b class="hbadge">${unread}</b>` : ""}</span></button><button id="h-plan">🧭<span>Route plan</span></button>
+      <button id="h-svy">📡<span>Survey lines</span></button><button id="h-rep">📄<span>Reports</span></button></div>
+    ${dirty ? `<div class="hwait"><span class="grow"><b>Records</b> waiting to send</span><button id="h-send">Send now</button></div>` : ""}
+  </div>`;
+  const on = (id, f) => { const b = $(id); if (b) b.onclick = f; };
+  on("#h-proj", openProjects); on("#h-map", () => show("map")); on("#h-tg", () => show("targets")); on("#h-pj", () => show("send"));
+  on("#h-rec", () => show("record")); on("#h-go", () => nb ? goTo("t", nb.t.id) : show("targets"));
+  on("#h-all", e => { e.preventDefault(); show("targets"); }); on("#h-msg", openChats); on("#h-msgtop", openChats);
+  on("#h-plan", () => { show("targets"); planSheet(); }); on("#h-svy", () => openSurvey()); on("#h-rep", () => openReports());
+  on("#h-send", () => sendToLaptop(true).then(renderHome));
+  $$("#homebox [data-ht]").forEach(r => r.onclick = () => showItem("t", r.dataset.ht));
+}
+setInterval(() => { if ($("#v-home").classList.contains("on") && !sheet.classList.contains("on")) renderHome(); }, 15000);
+function openMenu() {
+  const dirty = Object.keys(LS.get("dirty", {})).length, ps = SYNC.list || LS.get("synclist", []);
+  const unread = chatThreads().reduce((a, t) => a + chatUnread(t.id), 0);
+  const admin = LS.get("syncuid", "") === "admin", who = settings.name || (admin ? "Martin January" : LS.get("syncuser", "")) || "Field user";
+  const ini = who.split(" ").filter(Boolean).map(w => w[0]).join("").slice(0, 2).toUpperCase();
+  const it = (k, ic, t, badge) => `<button class="mi" data-mi="${k}"><span class="mic">${ic}</span><span class="grow">${t}</span>${badge || ""}</button>`;
+  const hd = t => `<div class="mh">${t}</div>`;
+  $("#drawer").innerHTML = `<div class="dback" id="dback"></div><aside class="dpanel" aria-label="Menu">
+    <div class="dhead"><div class="hrow"><b class="grow" style="font-size:19px">Tapeza Field</b><button class="dx" id="dx" aria-label="Close the menu">✕</button></div>
+      <div class="hrow" style="margin-top:12px"><div class="dav">${esc(ini || "TF")}</div><div><div style="font-weight:600">${esc(who)}</div>
+      <div style="font-size:12.5px;color:#C9D3E6">${admin ? "Administrator · " : ""}${ps.length} project${ps.length === 1 ? "" : "s"}</div></div></div></div>
+    <div class="dnav">
+      ${it("home", "🏠", "Home")}${it("map", "🗺", "Map")}${it("targets", "🎯", "Targets")}${it("record", "✏️", "Record and my records")}
+      ${hd("Field work")}${it("plan", "🧭", "Plan the shortest route")}${it("survey", "📡", "Geophysics survey lines")}${it("ruler", "📏", "Ruler")}
+      ${it("stereo", "◎", "Stereonet of strike / dip")}${it("geo", "🪨", "Geology maps")}${it("offline", "⬇️", "Maps for offline use")}
+      ${hd("Projects and team")}${it("projects", "📁", "Projects")}${it("send", "📤", "Send to the laptop", dirty ? `<span class="mbadge y">${dirty}</span>` : "")}
+      ${it("msg", "💬", "Messages", unread ? `<span class="mbadge">${unread}</span>` : "")}${it("reports", "📄", "Reports")}${admin ? it("invite", "✉️", "Invite someone") : it("share", "🔗", "Share the app link")}
+      ${hd("App")}${it("settings", "⚙️", "Settings")}${it("help", "❔", "How the app works")}
+    </div>
+    <div class="dfoot"><span>Tapeza Field ${VERSION} · developed by Martin January</span><a href="#" id="d-user">Switch user</a></div></aside>`;
+  const D = $("#drawer"); D.classList.add("on"); const close = () => D.classList.remove("on");
+  $("#dback").onclick = close; $("#dx").onclick = close;
+  $("#d-user").onclick = e => { e.preventDefault(); close(); show("send"); toast("Sign out at the bottom of the project list, then sign in as the other person", 5000); };
+  const go = {home: () => show("home"), map: () => show("map"), targets: () => show("targets"), record: () => show("record"), plan: () => { show("targets"); planSheet(); },
+    survey: () => openSurvey(), ruler: () => { show("map"); openRuler(); }, stereo: () => openStereonet(), geo: () => { show("map"); openGeology(); },
+    offline: () => { show("help"); setTimeout(() => { const c = [...$$("#v-help .card")].find(x => /offline/i.test(x.textContent)); if (c) c.scrollIntoView({block: "start"}); }, 50); },
+    projects: () => show("send"), send: () => { show("send"); sendToLaptop(true); }, msg: () => openChats(), reports: () => openReports(),
+    invite: () => openInvite(), share: () => shareAppLink(), settings: () => show("help"), help: () => $("#b-guide").click()};
+  $$("#drawer [data-mi]").forEach(b => b.onclick = () => { close(); setTimeout(go[b.dataset.mi], 120); });
+}
 
 // ------------------------------------------------------------------ GPS and compass
 let watch = null, meDot = null, meAcc = null;
@@ -745,8 +822,10 @@ function show(v) {
   if (v === "targets") renderTargets();
   if (v === "record") { renderTiles(); renderRecords(); }
   if (v === "send") renderSend();
+  if (v === "home") renderHome();
+  $("#top").classList.toggle("home", v === "home");
 }
-$$("#nav button").forEach(b => b.onclick = () => show(b.dataset.v));
+$$("#nav button").forEach(b => b.onclick = () => b.dataset.v === "menu" ? openMenu() : show(b.dataset.v));
 
 // ------------------------------------------------------------------ sheet (dialogs)
 const sheet = $("#sheet"), sheetin = $("#sheetin");
@@ -1558,7 +1637,9 @@ function chatBadge() { const n = chatThreads().reduce((a, t) => a + chatUnread(t
   b.style.display = inboxCfg() ? "" : "none"; $("#msgn").textContent = n || ""; $("#msgn").style.display = n ? "" : "none";
   if (n > (CHAT.last || 0) && CHAT.last != null) toast(`💬 ${n} new message${n > 1 ? "s" : ""}`); CHAT.last = n; }
 function openChats() {
-  if (!inboxCfg()) { openSheet('<h2>Messages</h2><p class="mute">Messages work once the administrator has given this phone access to projects.</p>'); return; }
+  if (!inboxCfg()) { openSheet(`<h2>Messages</h2><p class="mute">${LS.get("syncuid", "") === "admin"
+    ? "Messages and the Tapeza Assistant travel through the field-data inbox, which is not set up for this phone yet. On the laptop: start screen › Phone users and projects › setup › inbox repository and phone upload token, then Apply changes. Then tap Check for new projects here."
+    : "Messages work once the administrator has given this phone access to projects. Tap Projects › Check for new projects."}</p>`); return; }
   CHAT.open = null; openSheet(`<h2 style="margin:0 0 6px">Messages</h2><div class="list" id="chatlist"></div>`); drawChatList(); pollChat(true);
 }
 function drawChatList() {

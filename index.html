@@ -94,6 +94,47 @@ body.drawing #fab,body.drawing #welcome{display:none}
 .tile.pick{border:2px solid var(--navy);background:#E8EEF8}
 @media (prefers-color-scheme:dark){.tile.pick{background:#24365C;border-color:var(--gold)}}
 .savebar{position:sticky;bottom:calc(-18px - var(--safe-b));margin:14px -14px calc(-18px - var(--safe-b));padding:10px 14px calc(10px + var(--safe-b));background:var(--bg);border-top:1px solid var(--line);display:flex;gap:8px}
+/* home page and menu */
+#top.home{display:none}
+#v-home{inset:0 0 calc(var(--safe-b) + 62px) 0}
+.hhead{background:var(--navy);color:#fff;padding:calc(var(--safe-t) + 14px) 16px 20px;display:flex;flex-direction:column;gap:14px}
+.hrow{display:flex;align-items:center;gap:10px}
+.hchip{display:flex;align-items:center;gap:4px;background:rgba(255,255,255,.14);border:0;color:#fff;border-radius:999px;padding:6px 10px;font-size:12px;white-space:nowrap}
+button.hchip{font-size:16px;padding:4px 10px}
+.hproj{all:unset;cursor:pointer;background:#fff;color:#18202F;border-radius:16px;padding:14px 14px 12px;display:flex;flex-direction:column;gap:10px;box-shadow:0 6px 18px rgba(10,20,40,.25)}
+.hsw{font-size:13px;font-weight:600;color:#1F3864;background:#E7ECF5;border-radius:8px;padding:6px 9px;white-space:nowrap}
+.hbar{height:8px;border-radius:999px;background:#E7ECF5;overflow:hidden}.hbar div{height:100%;background:#C9A227;border-radius:999px}
+.hbody{padding:14px 16px;display:flex;flex-direction:column;gap:12px}
+.hgo{all:unset;cursor:pointer;background:#C62828;color:#fff;border-radius:16px;padding:12px 16px;display:flex;align-items:center;gap:14px;min-height:52px}
+.hgoic{width:46px;height:46px;border-radius:50%;background:rgba(255,255,255,.18);display:flex;align-items:center;justify-content:center;flex:none}
+.hgoic svg{width:26px;height:26px;fill:none;stroke:#fff;stroke-width:2.2;stroke-linejoin:round}
+.hgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.htile{all:unset;cursor:pointer;box-sizing:border-box;background:#fff;border:1px solid var(--line);border-radius:16px;padding:12px 14px;display:flex;flex-direction:column;gap:4px;min-height:84px}
+.htile svg{width:28px;height:28px;fill:none;stroke:#1F3864;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.htile b{font-size:16px}.htile span{font-size:12.5px;color:var(--mute)}
+.htile.dark{background:var(--navy);color:#fff;border-color:var(--navy)}.htile.dark svg{stroke:#fff}.htile.dark span{color:#C9D3E6}
+.hnext{padding:12px 14px 6px;margin:0}.hnext a{font-size:13px;font-weight:600;color:#1F3864;text-decoration:none}
+.hnrow{padding:7px 0;border-top:1px solid #EEF1F6;cursor:pointer}
+.hnum{width:30px;height:30px;border-radius:50%;color:#fff;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;flex:none}
+.hgrid4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.hgrid4 button{border:1px solid var(--line);background:#fff;border-radius:14px;padding:10px 4px;display:flex;flex-direction:column;align-items:center;gap:4px;font-size:22px}
+.hgrid4 span{font-size:12px;color:var(--ink);text-align:center}
+.hbadge{background:#C0392B;color:#fff;border-radius:9px;padding:0 6px;font-size:11px}
+.hwait{display:flex;align-items:center;gap:10px;background:#FFF6DB;border:1px solid #EBD48C;border-radius:14px;padding:10px 12px;font-size:13.5px;color:#4A3700}
+.hwait button{border:0;background:none;font-weight:700;color:#1F3864;padding:8px 6px}
+#drawer{display:none;position:fixed;inset:0;z-index:3000}#drawer.on{display:block}
+.dback{position:absolute;inset:0;background:rgba(12,18,32,.55)}
+.dpanel{position:absolute;left:0;top:0;bottom:0;width:min(316px,84vw);background:#fff;box-shadow:8px 0 28px rgba(0,0,0,.3);display:flex;flex-direction:column}
+.dhead{background:var(--navy);color:#fff;padding:calc(var(--safe-t) + 16px) 16px 16px}
+.dx{width:44px;height:44px;border-radius:12px;background:rgba(255,255,255,.14);border:0;color:#fff;font-size:18px}
+.dav{width:42px;height:42px;border-radius:50%;background:#C9A227;color:#1F3864;display:flex;align-items:center;justify-content:center;font-weight:700;flex:none}
+.dnav{flex:1;overflow:auto;padding:8px}
+.mi{display:flex;align-items:center;gap:14px;width:100%;min-height:46px;padding:0 10px;border:0;background:none;border-radius:10px;font-size:15px;text-align:left}
+.mi:active{background:#E7ECF5}.mic{width:24px;text-align:center;font-size:18px}
+.mh{font-size:11.5px;font-weight:700;color:var(--mute);letter-spacing:.6px;text-transform:uppercase;padding:12px 10px 4px}
+.mbadge{font-size:12px;font-weight:700;color:#fff;background:#C0392B;border-radius:999px;padding:2px 8px}.mbadge.y{color:#4A3700;background:#FFE8A3}
+.dfoot{border-top:1px solid #EEF1F6;padding:10px 18px calc(var(--safe-b) + 18px);display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:var(--mute)}
+.dfoot a{font-size:13px;font-weight:600;color:#1F3864;text-decoration:none}
 #clino .in{background:var(--card);width:100%;max-width:520px;border-radius:18px 18px 0 0;padding:16px 16px calc(16px + var(--safe-b, 0px))}
 #idbox .chips input,#chatkind input{position:absolute;opacity:0;pointer-events:none}
 #idbox .chips label,#chatkind label{position:relative;min-height:40px;cursor:pointer}
@@ -147,7 +188,8 @@ details.more summary{font-weight:650;color:var(--navy);padding:6px 0;cursor:poin
 </header>
 
 <main>
-<section class="view on" id="v-map">
+<section class="view on" id="v-home" style="padding:0"><div id="homebox"></div></section>
+<section class="view" id="v-map">
   <div id="map"></div>
   <div id="apbox" style="display:none;position:absolute;left:54px;right:78px;top:10px;z-index:901;background:var(--card);border-radius:12px;box-shadow:0 4px 16px rgba(0,0,0,.22);padding:8px 10px;gap:8px;align-items:center"></div>
   <div id="mapbtns">
@@ -276,12 +318,13 @@ details.more summary{font-weight:650;color:var(--navy);padding:6px 0;cursor:poin
 </main>
 
 <nav id="nav">
-  <button data-v="map" class="on"><svg viewBox="0 0 24 24"><path d="M9 4L3 6v14l6-2 6 2 6-2V4l-6 2z M9 4v14 M15 6v14" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>Map</button>
+  <button data-v="home" class="on"><svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>Home</button>
+  <button data-v="map"><svg viewBox="0 0 24 24"><path d="M9 4L3 6v14l6-2 6 2 6-2V4l-6 2z M9 4v14 M15 6v14" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>Map</button>
   <button data-v="targets"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>Targets</button>
   <button data-v="record"><svg viewBox="0 0 24 24"><path d="M5 19l1-4L16 5l3 3L9 18z M14 7l3 3" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>Record</button>
-  <button data-v="send"><svg viewBox="0 0 24 24"><path d="M3 7h7l2 2h9v10H3z" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>Projects</button>
-  <button data-v="help"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="2" fill="currentColor"/><circle cx="12" cy="12" r="2" fill="currentColor"/><circle cx="19" cy="12" r="2" fill="currentColor"/></svg>More</button>
+  <button data-v="menu"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>Menu</button>
 </nav>
+<div id="drawer"></div>
 
 <div id="rubar" style="display:none;position:fixed;left:10px;right:10px;bottom:calc(76px + var(--safe-b, 0px));z-index:950;background:var(--card);border-radius:14px;box-shadow:0 4px 18px rgba(0,0,0,.25);padding:10px;gap:8px;align-items:center"></div>
 <div id="clino" style="display:none;position:fixed;inset:0;z-index:6000;background:rgba(0,0,0,.45);align-items:flex-end;justify-content:center"></div>
@@ -290,7 +333,7 @@ details.more summary{font-weight:650;color:var(--navy);padding:6px 0;cursor:poin
 
 <script src="vendor/leaflet.js"></script>
 <script src="vendor/jszip.min.js"></script>
-<script src="app.js?v=2.4.0"></script>
+<script src="app.js?v=2.5.0"></script>
 <div id="idbox" hidden></div>
 </body>
 </html>
