@@ -1,7 +1,7 @@
 /* Tapeza Field 1.0 – field companion for Tapeza. Works offline; records stay on the phone until sent. */
 {
 // Tapeza Field – © 2026 Martin January (martinjanuary@gmail.com). All rights reserved.
-const VERSION = "2.5.0";
+const VERSION = "2.6.0";
 document.addEventListener("DOMContentLoaded", () => { const v = document.getElementById("appver"); if (v) v.textContent = VERSION; });
 setTimeout(() => { const v = document.getElementById("appver"); if (v) v.textContent = VERSION; }, 0);
 const $ = s => document.querySelector(s);
@@ -304,6 +304,8 @@ async function renderHome() {
       ${T.length ? `<div class="hbar"><div style="width:${Math.round(100 * done / T.length)}%"></div></div><div class="mute" style="font-size:12.5px">${done} of ${T.length} targets checked${hits ? ` · ${hits} mineralised` : ""}${miss ? ` · ${miss} barren` : ""}</div>` : ""}`
       : `<div class="hrow"><div class="grow"><b>No project open</b><div class="mute" style="font-size:12.5px">Tap to choose or load a project</div></div><span class="hsw">Choose ▾</span></div>`}</button></div>
   <div class="hbody">
+    ${isAdmin() ? (() => { const n = adminCount(); return `<button class="hadm${n ? " on" : ""}" id="h-adm"><span style="font-size:22px">🛡</span><div class="grow"><b>Administrator</b>
+      <div style="font-size:12.5px">${n ? `${n} thing${n > 1 ? "s" : ""} waiting for you` : "nothing waiting – approvals, people, requests"}</div></div>${n ? `<span class="mbadge">${n}</span>` : ""}<span>›</span></button>`; })() : ""}
     ${P && T.length ? `<button class="hgo" id="h-go"><div class="hgoic"><svg viewBox="0 0 24 24" style="transform:rotate(${nb ? Math.round(nb.b - (S.heading || 0)) : 40}deg)"><path d="M12 3l6 17-6-4-6 4z"/></svg></div>
       <div class="grow"><b style="font-size:17px">${nb && nb.n ? "Next stop on your route" : "Go to the nearest target"}</b><div style="font-size:13.5px;color:#FFE3E3">${nb ? `${esc(nb.t.id)} · Priority ${esc(nb.t.priority)} · ${fmtDist(nb.d)} ${compass(nb.b)}` : S.me ? "every target is checked" : "waiting for GPS…"}</div></div><span style="font-size:22px">›</span></button>` : ""}
     <div class="hgrid">${tile("h-map", IC.map, "Map", "targets, geology, me")}${tile("h-rec", IC.plus, "Record here", "check, sample, photo, draw", true)}
@@ -320,7 +322,7 @@ async function renderHome() {
   on("#h-rec", () => show("record")); on("#h-go", () => nb ? goTo("t", nb.t.id) : show("targets"));
   on("#h-all", e => { e.preventDefault(); show("targets"); }); on("#h-msg", openChats); on("#h-msgtop", openChats);
   on("#h-plan", () => { show("targets"); planSheet(); }); on("#h-svy", () => openSurvey()); on("#h-rep", () => openReports());
-  on("#h-send", () => sendToLaptop(true).then(renderHome));
+  on("#h-send", () => sendToLaptop(true).then(renderHome)); on("#h-adm", openAdmin);
   $$("#homebox [data-ht]").forEach(r => r.onclick = () => showItem("t", r.dataset.ht));
 }
 setInterval(() => { if ($("#v-home").classList.contains("on") && !sheet.classList.contains("on")) renderHome(); }, 15000);
@@ -336,22 +338,22 @@ function openMenu() {
       <div class="hrow" style="margin-top:12px"><div class="dav">${esc(ini || "TF")}</div><div><div style="font-weight:600">${esc(who)}</div>
       <div style="font-size:12.5px;color:#C9D3E6">${admin ? "Administrator · " : ""}${ps.length} project${ps.length === 1 ? "" : "s"}</div></div></div></div>
     <div class="dnav">
-      ${it("home", "🏠", "Home")}${it("map", "🗺", "Map")}${it("targets", "🎯", "Targets")}${it("record", "✏️", "Record and my records")}
+      ${admin ? it("admin", "🛡", "Administrator", adminCount() ? `<span class="mbadge">${adminCount()}</span>` : "") : ""}${it("home", "🏠", "Home")}${it("map", "🗺", "Map")}${it("targets", "🎯", "Targets")}${it("record", "✏️", "Record and my records")}
       ${hd("Field work")}${it("plan", "🧭", "Plan the shortest route")}${it("survey", "📡", "Geophysics survey lines")}${it("ruler", "📏", "Ruler")}
       ${it("stereo", "◎", "Stereonet of strike / dip")}${it("geo", "🪨", "Geology maps")}${it("offline", "⬇️", "Maps for offline use")}
       ${hd("Projects and team")}${it("projects", "📁", "Projects")}${it("send", "📤", "Send to the laptop", dirty ? `<span class="mbadge y">${dirty}</span>` : "")}
-      ${it("msg", "💬", "Messages", unread ? `<span class="mbadge">${unread}</span>` : "")}${it("reports", "📄", "Reports")}${admin ? it("invite", "✉️", "Invite someone") : it("share", "🔗", "Share the app link")}
+      ${it("msg", "💬", "Messages", unread ? `<span class="mbadge">${unread}</span>` : "")}${it("reports", "📄", "Reports")}${admin ? it("invite", "✉️", "Invite someone") + it("approve", "✅", "Approve an access request") : it("share", "🔗", "Share the app link")}
       ${hd("App")}${it("settings", "⚙️", "Settings")}${it("help", "❔", "How the app works")}
     </div>
     <div class="dfoot"><span>Tapeza Field ${VERSION} · developed by Martin January</span><a href="#" id="d-user">Switch user</a></div></aside>`;
   const D = $("#drawer"); D.classList.add("on"); const close = () => D.classList.remove("on");
   $("#dback").onclick = close; $("#dx").onclick = close;
   $("#d-user").onclick = e => { e.preventDefault(); close(); show("send"); toast("Sign out at the bottom of the project list, then sign in as the other person", 5000); };
-  const go = {home: () => show("home"), map: () => show("map"), targets: () => show("targets"), record: () => show("record"), plan: () => { show("targets"); planSheet(); },
+  const go = {admin: () => openAdmin(), home: () => show("home"), map: () => show("map"), targets: () => show("targets"), record: () => show("record"), plan: () => { show("targets"); planSheet(); },
     survey: () => openSurvey(), ruler: () => { show("map"); openRuler(); }, stereo: () => openStereonet(), geo: () => { show("map"); openGeology(); },
     offline: () => { show("help"); setTimeout(() => { const c = [...$$("#v-help .card")].find(x => /offline/i.test(x.textContent)); if (c) c.scrollIntoView({block: "start"}); }, 50); },
     projects: () => show("send"), send: () => { show("send"); sendToLaptop(true); }, msg: () => openChats(), reports: () => openReports(),
-    invite: () => openInvite(), share: () => shareAppLink(), settings: () => show("help"), help: () => $("#b-guide").click()};
+    invite: () => openInvite(), approve: () => openApprove(""), share: () => shareAppLink(), settings: () => show("help"), help: () => $("#b-guide").click()};
   $$("#drawer [data-mi]").forEach(b => b.onclick = () => { close(); setTimeout(go[b.dataset.mi], 120); });
 }
 
@@ -1514,6 +1516,7 @@ function openInvite() {
       const r = await fetch(`https://api.github.com/repos/${c.repo}/contents/${path}`, {method: "PUT",
         headers: {"Authorization": "Bearer " + c.token, "Accept": "application/vnd.github+json"}, body: JSON.stringify({message: "Invitation", content: b64(locked)})});
       if (!r.ok) throw new Error(`the inbox refused it (${r.status})`);
+      const L = LS.get("cmds", []); L.unshift({label: `Invite ${name}`, at: nowStamp(), check: {name}}); LS.set("cmds", L.slice(0, 40));
       sendInvite(name, phone, email, inviteText(name, pw));
     } catch (e) { toast("Not sent: " + e.message); $("#iv-go").disabled = false; $("#iv-go").textContent = "Create invitation"; }
   };
@@ -1638,7 +1641,7 @@ function chatBadge() { const n = chatThreads().reduce((a, t) => a + chatUnread(t
   if (n > (CHAT.last || 0) && CHAT.last != null) toast(`💬 ${n} new message${n > 1 ? "s" : ""}`); CHAT.last = n; }
 function openChats() {
   if (!inboxCfg()) { openSheet(`<h2>Messages</h2><p class="mute">${LS.get("syncuid", "") === "admin"
-    ? "Messages and the Tapeza Assistant travel through the field-data inbox, which is not set up for this phone yet. On the laptop: start screen › Phone users and projects › setup › inbox repository and phone upload token, then Apply changes. Then tap Check for new projects here."
+    ? "Messages and the Tapeza Assistant travel through the field-data inbox, which is not set up for this phone yet. On the laptop: start screen › Messages (or Phone users and projects › Messaging setup…). Then tap Projects › Check for new projects here."
     : "Messages work once the administrator has given this phone access to projects. Tap Projects › Check for new projects."}</p>`); return; }
   CHAT.open = null; openSheet(`<h2 style="margin:0 0 6px">Messages</h2><div class="list" id="chatlist"></div>`); drawChatList(); pollChat(true);
 }
@@ -1746,9 +1749,119 @@ async function checkDevice(manual) {
 function requestText(dev) {
   const j = {v: 1, n: dev.name, c: dev.contact, p: dev.phone || "", e: dev.email || "", k: dev.pub, t: dev.asked};
   const t = btoa(unescape(encodeURIComponent(JSON.stringify(j)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  return `Tapeza Field: ${dev.name} asks for access` + (dev.contact ? ` (${dev.contact})` : "") + `. Request code ${dev.code}.\n` +
-    `Administrator: in Tapeza on the laptop open Field › Phones › Phone users and projects › Approve an access request, and paste this whole message.\n\nTAPEZA-REQUEST:${t}`;
+  return `Tapeza Field: ${dev.name} asks for access` + (dev.contact ? ` (${dev.contact})` : "") + `. Request code ${dev.code}.\n\n` +
+    `Administrator – approve on your phone: ${location.origin + location.pathname}#approve=${t}\n\n` +
+    `(Or on the laptop: Phone users and projects › Approve an access request, and paste this whole message.)\n\nTAPEZA-REQUEST:${t}`;
 }
+// ---- the administrator approves a request on the phone: the link (or pasted text) -> choose projects -> the laptop finishes it
+function parseRequest(text) {
+  const m = String(text || "").match(/(?:TAPEZA-REQUEST:|#approve=)([A-Za-z0-9_-]+)/) || String(text || "").match(/^([A-Za-z0-9_-]{40,})$/);
+  if (!m) return null;
+  try { let t = m[1].replace(/-/g, "+").replace(/_/g, "/"); t += "=".repeat((4 - t.length % 4) % 4);
+    const j = JSON.parse(decodeURIComponent(escape(atob(t)))); return j && j.k && j.n ? Object.assign(j, {raw: m[1]}) : null; } catch (e) { return null; }
+}
+async function openApprove(text) {
+  if (!(LS.get("syncuid", "") === "admin" && inboxCfg())) { openSheet(`<h2>Approve a request</h2><p class="mute">Only the administrator's phone can approve requests, and its messaging must be set up. Forward the request to the administrator.</p>`); return; }
+  if (!text) { openSheet(`<h2 style="margin:0 0 6px">Approve a request</h2><p class="mute" style="margin-top:0">Paste the request message the person sent you.</p>
+      <textarea id="ap-txt" rows="5" placeholder="Tapeza Field: … asks for access … TAPEZA-REQUEST:…"></textarea><button class="btn pri" id="ap-next" style="width:100%;margin-top:10px">Next</button>`);
+    $("#ap-next").onclick = () => openApprove($("#ap-txt").value || " "); return; }
+  const r = parseRequest(text); if (!r) return toast("That is not a Tapeza access request", 4000);
+  const code = await devCode(r.k), list = SYNC.list || LS.get("synclist", []);
+  openSheet(`<h2 style="margin:0 0 4px">Approve ${esc(r.n)}?</h2>
+    <div class="mute" style="font-size:13.5px">${esc([r.p && "+" + r.p, r.e].filter(Boolean).join(" · ") || r.c || "")}${r.t ? " · asked " + esc(String(r.t).replace("T", " ").slice(0, 16)) : ""}</div>
+    <div class="card" style="text-align:center;margin:10px 0"><div class="mute">Request code</div><div class="big" style="letter-spacing:2px">${esc(code)}</div>
+      <div class="mute" style="font-size:12.5px">Check that ${esc(r.n)} sees the same code on their phone.</div></div>
+    <label class="f">Projects ${esc(r.n.split(" ")[0])} may see</label>
+    <div class="list" id="ap-pl">${list.map(p => `<label class="opt"><input type="checkbox" value="${esc(p.id)}" style="width:22px;height:22px"><div class="grow"><b>${esc(p.title)}</b><div class="mute" style="font-size:12.5px">${p.targets ?? "?"} targets</div></div></label>`).join("") || '<p class="mute">No projects on the site yet.</p>'}</div>
+    <button class="btn pri" id="ap-ok" style="width:100%;margin-top:12px">Approve</button><button class="btn" id="ap-no" style="width:100%;margin-top:6px">Not now</button>
+    <p class="mute" style="font-size:12.5px">Your laptop finishes the approval the next time Tapeza is open (or within 5 minutes if the assistant runs in the background). ${esc(r.n.split(" ")[0])}'s projects then appear by themselves.</p>`);
+  $("#ap-no").onclick = () => closeSheet();
+  $("#ap-ok").onclick = async () => {
+    const pick = $$("#ap-pl input:checked").map(i => i.value), c = inboxCfg();
+    if (!pick.length && !confirm(`Approve ${r.n} with no projects yet? You can give projects later on the laptop.`)) return;
+    $("#ap-ok").disabled = true; $("#ap-ok").textContent = "Sending to your laptop…";
+    try { const body = new TextEncoder().encode(JSON.stringify({cmd: "approve", request: "TAPEZA-REQUEST:" + r.raw, assign: pick, at: nowStamp()}));
+      const path = `inbox/${c.uid}/cmd_${nowStamp().replace(/\D/g, "").slice(0, 14)}_${uid()}.tpz`;
+      const res = await fetch(`https://api.github.com/repos/${c.repo}/contents/${path}`, {method: "PUT",
+        headers: {"Authorization": "Bearer " + c.token, "Accept": "application/vnd.github+json"}, body: JSON.stringify({message: "Approval", content: b64(await lockForLaptop(body, c.key))})});
+      if (!res.ok) throw new Error(`the inbox refused it (${res.status})`);
+      const L = LS.get("cmds", []); L.unshift({label: `Approve ${r.n} (${pick.length} project${pick.length === 1 ? "" : "s"})`, at: nowStamp(), check: {name: r.n}}); LS.set("cmds", L.slice(0, 40));
+      closeSheet(); toast(`✓ ${r.n} approved – your laptop finishes it`, 5000);
+    } catch (e) { toast("Not sent: " + e.message); $("#ap-ok").disabled = false; $("#ap-ok").textContent = "Approve"; }
+  };
+}
+// ---- Administrator page: everything that waits for you
+const isAdmin = () => LS.get("syncuid", "") === "admin";
+async function sendCmd(obj, label, check) {
+  const c = inboxCfg(); if (!c) throw new Error("messaging is not set up");
+  const body = new TextEncoder().encode(JSON.stringify(Object.assign({at: nowStamp()}, obj)));
+  const path = `inbox/${c.uid}/cmd_${nowStamp().replace(/\D/g, "").slice(0, 14)}_${uid()}.tpz`;
+  const r = await fetch(`https://api.github.com/repos/${c.repo}/contents/${path}`, {method: "PUT",
+    headers: {"Authorization": "Bearer " + c.token, "Accept": "application/vnd.github+json"}, body: JSON.stringify({message: label, content: b64(await lockForLaptop(body, c.key))})});
+  if (!r.ok) throw new Error(`the inbox refused it (${r.status})`);
+  const L = LS.get("cmds", []); L.unshift({label, at: nowStamp(), check}); LS.set("cmds", L.slice(0, 40));
+}
+function cmdDone(x) {                                   // has the laptop finished it? (seen in the newest list from the laptop)
+  const P = LS.get("people", []), ch = x.check || {};
+  if (ch.name) return P.some(p => p.name === ch.name);
+  if (ch.uid) { const p = P.find(q => q.uid === ch.uid); return !!p && [...(p.projects || [])].sort().join() === [...(ch.projects || [])].sort().join(); }
+  return false;
+}
+function needsAnswer() {                                // requests, and questions the assistant left for you
+  const out = [];
+  for (const t of chatThreads()) {
+    const d = chatStore(t.id), ks = Object.keys(d.msgs).sort();
+    ks.forEach((k, i) => { const m = d.msgs[k]; if (["admin", "assistant", "?"].includes(m.from)) return;
+      const later = ks.slice(i + 1).map(x => d.msgs[x]);
+      if (later.some(x => x.from === "admin")) return;
+      const asst = later.find(x => x.from === "assistant");
+      if (m.kind === "request" || (asst && /left (it|this) for Martin|marked it for Martin/.test(asst.text || "")))
+        out.push({t, m}); }); }
+  return out;
+}
+function adminCount() {
+  if (!isAdmin()) return 0;
+  const todo = LS.get("todo", {}), P = LS.get("people", []);
+  return needsAnswer().length + (todo.field_projects || []).length + P.filter(p => !(p.projects || []).length).length + LS.get("cmds", []).filter(x => !cmdDone(x)).length;
+}
+function openAdmin() {
+  if (!isAdmin()) return;
+  const na = needsAnswer(), todo = LS.get("todo", {}), P = LS.get("people", []), cmds = LS.get("cmds", []), list = SYNC.list || LS.get("synclist", []);
+  const waiting = cmds.filter(x => !cmdDone(x)), done = cmds.filter(cmdDone).slice(0, 5), lu = LS.get("listUpdated", "");
+  const sec = (t, n) => `<h3 style="margin:16px 0 6px">${t}${n ? ` <span class="mbadge">${n}</span>` : ""}</h3>`;
+  openSheet(`<h2 style="margin:0 0 2px">🛡 Administrator</h2><p class="mute" style="margin:0;font-size:13px">Everything waiting for your approval or answer.${lu ? ` Laptop last updated the lists ${esc(lu.replace("T", " ").slice(0, 16))}.` : ""}</p>
+    ${sec("Needs your answer", na.length)}
+    ${na.length ? `<div class="list">${na.map((x, i) => `<div class="it" data-na="${i}" role="button"><div class="pill" style="background:${x.m.kind === "request" ? "#B5651D" : "#1F6FB2"}">${x.m.kind === "request" ? "R" : "?"}</div>
+      <div class="grow"><b>${esc(x.m.name || "?")}</b> <span class="mute" style="font-size:12.5px">${esc(x.t.title)} · ${esc((x.m.at || "").replace("T", " ").slice(5, 16))}</span><div style="font-size:14px">${esc((x.m.text || "").slice(0, 120))}</div></div><span class="mute">›</span></div>`).join("")}</div>`
+      : '<p class="mute" style="margin:0">Nothing waiting. The assistant answers what the project data can answer; the rest comes here.</p>'}
+    ${sec("People and access", P.filter(p => !(p.projects || []).length).length)}
+    <div class="row" style="gap:8px"><button class="btn pri grow" id="ad-appr">✅ Approve a request</button><button class="btn grow" id="ad-inv">✉️ Invite</button></div>
+    <div class="list" style="margin-top:8px">${P.map(p => `<div class="it"><div class="pill" style="background:${(p.projects || []).length ? "#1F3864" : "#C0392B"}">${esc((p.name || "?")[0])}</div>
+      <div class="grow"><b>${esc(p.name)}</b><div class="mute" style="font-size:12.5px">${esc([p.phone && "+" + p.phone, p.email].filter(Boolean).join(" · "))}${(p.projects || []).length ? ` · ${p.projects.length} project${p.projects.length > 1 ? "s" : ""}` : " · <b style='color:#C0392B'>no projects yet</b>"}</div></div>
+      <button class="btn sm" data-pp="${esc(p.uid)}">Projects</button></div>`).join("") || '<p class="mute" style="margin:0">No one besides you yet.</p>'}</div>
+    ${sec("Field projects to run", (todo.field_projects || []).length)}
+    ${(todo.field_projects || []).length ? `<div class="list">${todo.field_projects.map(f => `<div class="it"><div class="pill" style="background:#C9A227">F</div><div class="grow"><b>${esc(f.name)}</b><div class="mute" style="font-size:12.5px">from ${esc(f.by || "a phone")}${f.when ? " · " + esc(f.when.replace("T", " ")) : ""}</div></div></div>`).join("")}</div>
+      <p class="mute" style="font-size:12.5px">Run them on the laptop: start screen › Run Tapeza on field projects.</p>` : '<p class="mute" style="margin:0">None waiting.</p>'}
+    ${sec("Waiting for your laptop", waiting.length)}
+    ${waiting.length ? `<div class="list">${waiting.map(x => `<div class="it"><div class="pill" style="background:#9AA3B2">⏳</div><div class="grow">${esc(x.label)}<div class="mute" style="font-size:12.5px">sent ${esc(x.at.replace("T", " ").slice(5, 16))}</div></div></div>`).join("")}</div>
+      <p class="mute" style="font-size:12.5px">Done the next time Tapeza is open on the laptop (or within 5 minutes if it answers in the background).</p>` : '<p class="mute" style="margin:0">Nothing waiting.</p>'}
+    ${done.length ? `<p class="mute" style="font-size:12.5px;margin-top:10px">Done: ${done.map(x => esc(x.label)).join(" · ")}</p>` : ""}`);
+  $$("#sheetin [data-na]").forEach(r => r.onclick = () => openChat(na[+r.dataset.na].t));
+  $("#ad-appr").onclick = () => openApprove(""); $("#ad-inv").onclick = () => openInvite();
+  $$("#sheetin [data-pp]").forEach(b => b.onclick = () => {
+    const p = P.find(q => q.uid === b.dataset.pp);
+    openSheet(`<h2 style="margin:0 0 6px">Projects for ${esc(p.name)}</h2>
+      <div class="list" id="pp-l">${list.map(r => `<label class="opt"><input type="checkbox" value="${esc(r.id)}" ${(p.projects || []).includes(r.id) ? "checked" : ""} style="width:22px;height:22px"><div class="grow"><b>${esc(r.title)}</b><div class="mute" style="font-size:12.5px">${r.targets ?? "?"} targets</div></div></label>`).join("")}</div>
+      <button class="btn pri" id="pp-ok" style="width:100%;margin-top:12px">Save</button>
+      <p class="mute" style="font-size:12.5px">Taking a project away gives it a new key, so their phone can no longer open it. Your laptop makes the change.</p>`);
+    $("#pp-ok").onclick = async () => { const want = $$("#pp-l input:checked").map(i => i.value); $("#pp-ok").disabled = true;
+      try { await sendCmd({cmd: "assign", uid: p.uid, projects: want}, `Projects for ${p.name}: ${want.length}`, {uid: p.uid, projects: want}); toast("Sent – your laptop makes the change", 4000); openAdmin(); }
+      catch (e) { toast("Not sent: " + e.message); $("#pp-ok").disabled = false; } };
+  });
+}
+function readApproveLink() { const m = location.hash.match(/^#approve=([A-Za-z0-9_-]+)/); if (!m) return null; history.replaceState(null, "", location.pathname + location.search); return "#approve=" + m[1]; }
+setTimeout(() => { const a = readApproveLink(); if (a) openApprove(a); }, 900);
+window.addEventListener("hashchange", () => { const a = readApproveLink(); if (a) openApprove(a); });
 async function shareRequest() {
   const dev = LS.get("devreq", null); if (!dev) return;
   const text = requestText(dev);
@@ -1800,6 +1913,7 @@ function autoLoad(idx) { const v = LS.get("autoload", null); return v === null ?
 async function useList(idx) {
     if (!LS.get("welcomed", "") && (idx.uid || "admin") !== "admin") setTimeout(() => welcome(idx), 900);
     LS.set("dm", idx.dm || []); setTimeout(() => pollChat(false), 1500);
+    LS.set("people", idx.people || []); LS.set("todo", idx.todo || {}); LS.set("listUpdated", idx.updated || "");
     LS.set("syncuid", idx.uid || "admin");
     LS.set("syncuser", idx.user || "");
     LS.set("inbox", idx.inbox ? Object.assign({uid: idx.uid || "admin"}, idx.inbox) : null); renderUp();
