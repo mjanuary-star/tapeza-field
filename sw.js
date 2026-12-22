@@ -1,15 +1,16 @@
 /* Tapeza Field service worker: the app works offline; map tiles you have viewed or saved stay available. */
-const APP = "tapeza-field-v1.9.0";
+const APP = "tapeza-field-v2.4.0";
 const TILES = "tapeza-tiles-v1";
 const FILES = ["./", "./index.html", "./app.js", "./manifest.webmanifest", "./vendor/leaflet.js", "./vendor/leaflet.css",
   "./vendor/jszip.min.js", "./icon-192.png", "./icon-512.png", "./icon-maskable-512.png", "./apple-touch-icon.png"];
+const MODELS = "tapeza-models-v1";        // kept across app updates (24 MB, downloaded once)
 const TILE_HOSTS = ["server.arcgisonline.com", "tile.openstreetmap.org", "tile.opentopomap.org", "tiles.macrostrat.org"];
 
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(APP).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
 });
 self.addEventListener("activate", e => {
-  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== APP && k !== TILES).map(k => caches.delete(k))))
+  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== APP && k !== TILES && k !== MODELS).map(k => caches.delete(k))))
     .then(() => self.clients.claim()));
 });
 self.addEventListener("fetch", e => {
@@ -38,14 +39,19 @@ self.addEventListener("fetch", e => {
     }
     // the app itself: open at once from the phone, fetch the newest copy in the background for next time
     const key = u.origin + u.pathname;          // one copy per file, whatever ?v= the page asks with
+    if (/\/(models|vendor\/ort)\//.test(u.pathname)) {   // the photo model never changes under the same name: keep it, no re-download
+      e.respondWith(caches.open(MODELS).then(async c => (await c.match(key)) || fetch(e.request).then(r => { if (r.ok) c.put(key, r.clone()); return r; })));
+      return;
+    }
     e.respondWith(caches.open(APP).then(async c => {
       const hit = await c.match(key) || (e.request.mode === "navigate" ? await c.match("./index.html") : null);
       const before = hit ? hit.clone() : null;
       const net = fetch(e.request, {cache: "no-cache"}).then(async r => {
         if (r.ok) {
-          const old = before ? await before.text().catch(() => "") : "";
+          const watch = /app\.js|index\.html|\/$/.test(u.pathname);
+          const old = before && watch ? await before.text().catch(() => "") : "";
           await c.put(key, r.clone());
-          if (hit && /app\.js|index\.html|\/$/.test(u.pathname + u.search) && old !== await r.clone().text()) {
+          if (hit && watch && old !== await r.clone().text()) {
             (await self.clients.matchAll()).forEach(cl => cl.postMessage({type: "updated"}));
           }
         }

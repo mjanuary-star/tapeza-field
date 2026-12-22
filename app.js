@@ -1,7 +1,7 @@
 /* Tapeza Field 1.0 – field companion for Tapeza. Works offline; records stay on the phone until sent. */
 {
 // Tapeza Field – © 2026 Martin January (martinjanuary@gmail.com). All rights reserved.
-const VERSION = "1.9.0";
+const VERSION = "2.4.0";
 document.addEventListener("DOMContentLoaded", () => { const v = document.getElementById("appver"); if (v) v.textContent = VERSION; });
 setTimeout(() => { const v = document.getElementById("appver"); if (v) v.textContent = VERSION; }, 0);
 const $ = s => document.querySelector(s);
@@ -92,20 +92,23 @@ function parseCSV(t) {
   return rows.filter(r => r.length > 1 || (r[0] || "").trim()).map(r => Object.fromEntries(h.map((k, i) => [k, r[i] ?? ""])));
 }
 const csvCell = v => { v = v == null ? "" : String(v); return /[",\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };
+function minTxt(r) { return (r.minerals || []).map(m => `${m.name} (${({field: "field guess", lens: "hand lens", lab: "assay / lab"})[m.conf] || m.conf})`).join("; "); }
 const toCSV = (cols, rows) => "﻿" + cols.join(",") + "\r\n" + rows.map(r => cols.map(c => csvCell(r[c])).join(",")).join("\r\n") + "\r\n";
 const num = v => { const x = parseFloat(v); return Number.isFinite(x) ? x : null; };
 
 // ------------------------------------------------------------------ storage (IndexedDB, memory fallback)
-const mem = {projects: new Map(), records: new Map(), photos: new Map()};
+const mem = {projects: new Map(), records: new Map(), photos: new Map(), minex: new Map()};
 let idb = null;
 function openDB() {
   return new Promise(res => {
     try {
-      const r = indexedDB.open("tapeza-field", 1);
-      r.onupgradeneeded = () => { const d = r.result;
-        d.createObjectStore("projects", {keyPath: "id"});
-        d.createObjectStore("records", {keyPath: "id"}).createIndex("project", "project");
-        d.createObjectStore("photos", {keyPath: "id"}); };
+      const r = indexedDB.open("tapeza-field", 2);
+      r.onupgradeneeded = e => { const d = r.result;
+        if (e.oldVersion < 1) {
+          d.createObjectStore("projects", {keyPath: "id"});
+          d.createObjectStore("records", {keyPath: "id"}).createIndex("project", "project");
+          d.createObjectStore("photos", {keyPath: "id"}); }
+        if (!d.objectStoreNames.contains("minex")) d.createObjectStore("minex", {keyPath: "id"}); };   // learned mineral examples
       r.onsuccess = () => { idb = r.result; res(true); };
       r.onerror = () => res(false);
     } catch (e) { res(false); }
@@ -155,7 +158,8 @@ map.createPane("geo"); map.getPane("geo").style.zIndex = 350;
 const GEO = L.layerGroup().addTo(map);
 let geoTiles = null;
 const G = {struct: L.layerGroup().addTo(map), claim: L.layerGroup().addTo(map), extra: L.layerGroup().addTo(map), collars: L.layerGroup().addTo(map),
-  targets: L.layerGroup().addTo(map), recs: L.layerGroup().addTo(map), me: L.layerGroup().addTo(map), line: L.layerGroup().addTo(map)};
+  targets: L.layerGroup().addTo(map), recs: L.layerGroup().addTo(map), me: L.layerGroup().addTo(map), line: L.layerGroup().addTo(map),
+  survey: L.layerGroup().addTo(map)};
 
 function statusOf(tid) {
   const r = S.records.filter(x => x.kind === "check" && x.target === tid).sort((a, b) => (b.time > a.time ? 1 : -1))[0];
@@ -165,6 +169,8 @@ const statusCol = s => (STATUS.find(x => x[0] === s) || STATUS[0])[2];
 
 function drawProject() {
   Object.values(G).forEach(g => g !== G.me && g.clearLayers());
+  setTimeout(() => S.proj && drawPlan(LS.get("plan_" + S.proj.id, null)), 0);
+  setTimeout(drawSurvey, 0);
   drawGeology();
   const P = S.proj; if (!P) return;
   if (S.showStruct !== false) {
@@ -243,7 +249,7 @@ $("#b-layers").onclick = () => {
     <div class="mute" style="margin:12px 0 4px">On top</div>
     <div class="list">
       <div class="opt" id="ly-geo"><span class="ic">🪨</span><div class="grow"><b>Geology maps</b><div class="mute" style="font-size:13px">${geoOn ? geoOn + " switched on" : "off"} – choose maps, see-through</div></div><span class="mute">›</span></div>
-      <label class="opt"><span class="ic">〰️</span><div class="grow"><b>Structures</b><div class="mute" style="font-size:13px">shears, lineaments, contacts</div></div><input type="checkbox" id="ly-str" style="width:24px;height:24px" ${S.showStruct === false ? "" : "checked"}></label>
+      <label class="opt"><span class="ic">〰️</span><div class="grow"><b>Faults and rock boundaries</b><div class="mute" style="font-size:13px">mapped from satellite</div></div><input type="checkbox" id="ly-str" style="width:24px;height:24px" ${S.showStruct === false ? "" : "checked"}></label>
     </div>`);
   sheetin.querySelectorAll("[data-base]").forEach(o => o.onclick = () => { setBase(o.dataset.base); closeSheet(); toast("Background: " + o.dataset.base); });
   $("#ly-geo").onclick = () => { closeSheet(); setTimeout(openGeology, 50); };
@@ -297,6 +303,7 @@ function onPos(p) {
   if (S.follow) map.panTo(ll);
   updateNav();
   if (avgRun) avgRun.push(S.me);
+  if (!APR.t || Date.now() - APR.t > 4000) { APR.t = Date.now(); approach(); }
 }
 function onOri(e) {
   let h = null;
@@ -313,6 +320,388 @@ function startCompass() {
 $("#b-compass").onclick = startCompass;
 if (LS.get("compass", false) && typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission !== "function") startCompass();
 
+// ------------------------------------------------------------------ approach guide: as you come near, the nearest target to check
+const APR = {t: 0, near: null, arrived: null, hideUntil: 0, others: null, othersAt: 0};
+const APPROACH_M = 3000;
+setInterval(() => { if (S.me && document.visibilityState === "visible" && Date.now() - APR.t > 4000) { APR.t = Date.now(); approach(); } }, 5000);
+const prioW = p => ({1: 1, 2: 1.5, 3: 2})[p] || 2;      // a Priority 1 a little further away still comes first
+function skipped(P) { const k = LS.get("skip_" + (P && P.id), null); return k && k.date === nowStamp().slice(0, 10) ? k.ids : []; }
+function nearestToCheck(P, skip) {
+  let best = null; const sk = skipped(P);
+  for (const t of P.targets || []) {
+    if (t.id === skip || sk.includes(t.id) || statusOf(t.id) !== "Not visited") continue;
+    const [d, b] = distBrg([S.me.lat, S.me.lon], [t.lat, t.lon]), score = d * prioW(t.priority);
+    if (!best || score < best.score) best = {t, d, b, score};
+  }
+  return best;
+}
+async function approach() {
+  if (!S.me || S.me.acc > 100) return;
+  const box = $("#apbox"); if (!box) return;
+  const P = S.proj, hide = () => { box.style.display = "none"; };
+  if (Date.now() < APR.hideUntil || (S.target && S.target.k === "s")) return hide();
+  // arrived at the target being walked to
+  if (S.target && S.target.k === "t") {
+    const [d] = distBrg([S.me.lat, S.me.lon], [S.target.lat, S.target.lon]);
+    if (d <= Math.max(15, S.me.acc) && APR.arrived !== S.target.id) { APR.arrived = S.target.id;
+      try { navigator.vibrate && navigator.vibrate([200, 100, 200]); } catch (e) {}
+      toast(`You are at ${S.target.name} – tap Record`, 5000); }
+    if (statusOf(S.target.id) === "Not visited") return hide();
+  }
+  const pn = P ? planNext(P) : null;
+  const nb = pn || (P ? nearestToCheck(P, S.target && S.target.k === "t" ? S.target.id : null) : null);
+  if (nb && (nb.d <= APPROACH_M || nb.n)) {
+    if (APR.near !== P.id) { APR.near = P.id;
+      try { navigator.vibrate && navigator.vibrate(200); } catch (e) {}
+      toast(`You are near ${P.name} – nearest target to check: ${nb.t.id}, ${fmtDist(nb.d)} ${compass(nb.b)}`, 5000); }
+    const done = S.target && S.target.k === "t" && statusOf(S.target.id) !== "Not visited";
+    box.innerHTML = `<div class="grow"><div class="mute" style="font-size:12px">${done ? `${esc(S.target.id)} done · next` : ""}${nb.n ? `Route plan: stop ${nb.n} of ${nb.of}` : done ? "" : "Nearest target to check"}</div>
+      <b>${esc(nb.t.id)}</b> <span style="color:${PCOL[nb.t.priority] || "#999"};font-weight:700;font-size:13px">● Priority ${esc(nb.t.priority)}</span>
+      <div><b>${fmtDist(nb.d)}</b> <span class="mute">${compass(nb.b)}</span></div></div>
+      <button class="btn sm pri" id="ap-go">Go</button><button class="btn sm" id="ap-no" title="Can't reach it">🚫</button><button class="btn sm" id="ap-x" aria-label="Hide">✕</button>`;
+    box.style.display = S.target && !done ? "none" : "flex";
+    $("#ap-go").onclick = () => { goTo("t", nb.t.id); approach(); };
+    $("#ap-no").onclick = () => cantReach(nb.t.id);
+    $("#ap-x").onclick = () => { APR.hideUntil = Date.now() + 10 * 60000; hide(); };
+    return;
+  }
+  // not near this project: near another project on the phone?
+  if (Date.now() - APR.othersAt > 60000) { APR.othersAt = Date.now(); APR.others = (await DB.all("projects")).filter(x => !P || x.id !== P.id); }
+  const near = (APR.others || []).map(x => ({x, d: Math.min(...(x.targets || []).map(t => distBrg([S.me.lat, S.me.lon], [t.lat, t.lon])[0]), Infinity)}))
+    .filter(o => o.d <= APPROACH_M).sort((a, b) => a.d - b.d)[0];
+  if (near) {
+    box.innerHTML = `<div class="grow"><div class="mute" style="font-size:12px">You are near another project</div><b>${esc(near.x.name)}</b> <span class="mute">${fmtDist(near.d)}</span></div>
+      <button class="btn sm pri" id="ap-sw">Switch</button><button class="btn sm" id="ap-x" aria-label="Hide">✕</button>`;
+    box.style.display = "flex";
+    $("#ap-sw").onclick = async () => { await setProject(near.x.id); APR.near = null; approach(); };
+    $("#ap-x").onclick = () => { APR.hideUntil = Date.now() + 10 * 60000; hide(); };
+    return;
+  }
+  hide();
+}
+
+// ------------------------------------------------------------------ geophysics survey: lines and stations from the laptop's survey plan
+const SVC = {survey: "#6A1B9A", infill: "#AB47BC", tie: "#00897B"};
+const SVK = {survey: "main line", infill: "extra line", tie: "cross line"};
+function svMode() { const P = S.proj, sv = P && P.survey; if (!sv) return null; const m = LS.get("svmode", "ground"); return sv[m] ? m : Object.keys(sv)[0]; }
+function svDone(P) { return LS.get("svy_" + P.id, {}); }
+function drawSurvey() {
+  G.survey.clearLayers(); const P = S.proj, m = svMode(); if (!m || LS.get("svshow", true) === false) return;
+  const sv = P.survey[m], done = svDone(P), z = map.getZoom();
+  sv.lines.forEach(l => { L.polyline([l.a, l.b], {color: SVC[l.kind] || "#6A1B9A", weight: l.kind === "tie" ? 2 : 2.5, opacity: 0.85, dashArray: l.kind === "tie" ? "6 5" : null})
+    .on("click", () => openSurvey(l.id)).addTo(G.survey);
+    if (z >= 16) L.marker(l.a, {interactive: false, icon: L.divIcon({className: "", html: `<div style="font:700 10px sans-serif;color:${SVC[l.kind] || "#6A1B9A"};transform:translate(-50%,-120%);white-space:nowrap">${esc(l.id)}</div>`})}).addTo(G.survey); });
+  if (z >= 17 && sv.stations) Object.values(sv.stations).forEach(st => st.forEach(([id, la, lo]) => { const d = done[id];
+    L.circleMarker([la, lo], {radius: 3.5, weight: 1, color: "#fff", fillColor: d ? (d.status === "done" ? "#00A651" : "#8D6E63") : "#6A1B9A", fillOpacity: 0.9}).addTo(G.survey); }));
+}
+map.on("zoomend", () => S.proj && S.proj.survey && drawSurvey());
+function offLine() {                                    // how far the walker is to the side of the survey line
+  const l = (S.proj.survey[svMode()] || {lines: []}).lines.find(x => x.id === S.target.line); if (!l || !S.me) return "";
+  const [d13, b13] = distBrg(l.a, [S.me.lat, S.me.lon]), b12 = distBrg(l.a, l.b)[1];
+  const xt = Math.asin(Math.sin(d13 / 6371008.8) * Math.sin((b13 - b12) * Math.PI / 180)) * 6371008.8;
+  return Math.abs(xt) < 2 ? " · on the line" : ` · ${Math.round(Math.abs(xt))} m ${xt > 0 ? "right" : "left"} of the line`;
+}
+function lineStations(m, l) { const sv = S.proj.survey[m]; return (sv.stations && sv.stations[l.id]) || [[l.id + "-A", ...l.a], [l.id + "-B", ...l.b]]; }
+function openSurvey(focus) {
+  const P = S.proj; if (!P || !P.survey) { openSheet(`<h2 style="margin:0 0 6px">Geophysics survey lines</h2><p class="mute">${P ? "This project has no survey plan yet. On the laptop: select the claim › More ▾ › Magnetic survey plan – the lines then come to the phone with the project." : "Load a project first."}</p>`); return; }
+  const m = svMode(), sv = P.survey[m], done = svDone(P), modes = Object.keys(P.survey);
+  const nst = l => lineStations(m, l), cnt = l => nst(l).filter(s => done[s[0]]).length;
+  const tot = sv.lines.reduce((a, l) => a + nst(l).length, 0), dn = sv.lines.reduce((a, l) => a + cnt(l), 0);
+  const ct = (la, lo) => coordTxt(la, lo);
+  openSheet(`<h2 style="margin:0 0 4px">Geophysics survey lines</h2>
+    ${modes.length > 1 ? `<div class="seg" id="sv-mode" style="margin:6px 0">${modes.map(k => `<button data-m="${k}" class="${k === m ? "on" : ""}">${k === "ground" ? "Walking (ground)" : "Drone"}</button>`).join("")}</div>` : ""}
+    <div class="card"><b>${sv.lines.length} lines · ${sv.spacing ? sv.spacing + " m apart · " : ""}direction ${Math.round(sv.bt)}° true / ${Math.round(sv.bm)}° magnetic</b>
+      <div class="mute" style="font-size:13px">Lines cross the main rock direction (${Math.round(sv.trend)}°)${sv.height ? ` · drone ${sv.height} m above ground` : ""} · made ${esc((sv.made || "").replace("T", " "))}${m === "ground" ? ` · stations done ${dn} of ${tot}` : ""}</div>
+      <label style="display:flex;gap:8px;align-items:center;margin-top:6px"><input type="checkbox" id="sv-show" ${LS.get("svshow", true) !== false ? "checked" : ""} style="width:auto"> Show the lines on the map</label></div>
+    ${m === "ground" ? '<button class="btn pri" id="sv-next" style="width:100%;margin:8px 0">Walk – take me to the nearest station not done</button>' : '<p class="mute" style="font-size:13px">Drone lines: load Survey_plan_drone.kml into the flight app (UgCS, DJI Pilot 2). Here you can check them on the ground.</p>'}
+    <div class="list" id="sv-list">${sv.lines.map(l => `<div class="it" id="svl-${esc(l.id)}" style="align-items:flex-start${l.id === focus ? ";background:#F3EAF7" : ""}"><div class="pill" style="background:${SVC[l.kind] || "#6A1B9A"};font-size:11px">${esc(l.id.replace(/^L0*/, "L"))}</div>
+      <div class="grow"><b>${esc(l.id)}</b> <span class="mute">${esc(SVK[l.kind] || l.kind)}${l.sortie ? " · flight " + l.sortie : ""} · ${fmtDist(l.len)}</span>
+        <div style="font-size:13px">Start ${esc(ct(l.a[0], l.a[1]))}<br>End ${esc(ct(l.b[0], l.b[1]))}</div>
+        <div class="mute" style="font-size:13px">Direction ${Math.round(l.bt)}° true (${compass(l.bt)}) · ${Math.round(l.bm)}° magnetic on the compass${m === "ground" ? ` · ${cnt(l)}/${nst(l).length} stations done` : ""}</div></div>
+      <button class="btn sm ${m === "ground" ? "pri" : ""}" data-svgo="${esc(l.id)}">${m === "ground" ? "Walk" : "Go to start"}</button></div>`).join("")}</div>`);
+  $$("#sv-mode [data-m]").forEach(b => b.onclick = () => { LS.set("svmode", b.dataset.m); drawSurvey(); openSurvey(); });
+  $("#sv-show").onchange = e => { LS.set("svshow", e.target.checked); drawSurvey(); };
+  if ($("#sv-next")) $("#sv-next").onclick = () => walkLine(null);
+  $$("#sv-list [data-svgo]").forEach(b => b.onclick = () => m === "ground" ? walkLine(b.dataset.svgo) : goPoint(sv.lines.find(x => x.id === b.dataset.svgo)));
+  if (focus) setTimeout(() => { const e = $("#svl-" + focus); if (e) e.scrollIntoView({block: "center"}); }, 50);
+}
+function goPoint(l) { S.target = {k: "s", id: l.id + " start", line: null, lat: l.a[0], lon: l.a[1], name: `Start of ${l.id} – then fly ${Math.round(l.bt)}°`};
+  $("#navbox").classList.add("on"); closeSheet(); show("map"); startGPS(); updateNav(); approach(); }
+function walkLine(lineId) {
+  const P = S.proj, m = "ground", sv = P.survey[m], done = svDone(P); if (!sv) return;
+  const here = S.me ? [S.me.lat, S.me.lon] : null;
+  let pick = null;
+  for (const l of sv.lines) { if (lineId && l.id !== lineId) continue;
+    let st = lineStations(m, l).filter(s => !done[s[0]]); if (!st.length) continue;
+    if (here) { const dA = distBrg(here, [st[0][1], st[0][2]])[0], dB = distBrg(here, [st[st.length - 1][1], st[st.length - 1][2]])[0];
+      if (dB < dA) st = st.slice().reverse();                       // start from the nearer end
+      const d = Math.min(dA, dB); if (!pick || d < pick.d) pick = {l, st, d}; }
+    else if (!pick) pick = {l, st, d: 0}; }
+  if (!pick) { toast(lineId ? `${lineId}: every station is done` : "Every station is done 🎉"); return; }
+  S.walk = {line: pick.l.id, order: pick.st.map(s => s[0])};
+  goStation(pick.l, pick.st[0]);
+}
+function goStation(l, s) {
+  const left = S.walk ? S.walk.order.filter(id => !svDone(S.proj)[id]).length : 0;
+  S.target = {k: "s", id: s[0], line: l.id, lat: s[1], lon: s[2], name: `Station ${s[0]} · ${left} left on ${l.id} · walk ${Math.round(l.bt)}°/${Math.round((l.bt + 180) % 360)}°`};
+  $("#navbox").classList.add("on"); closeSheet(); show("map"); startGPS(); updateNav(); approach();
+  if (map.getZoom() < 17) map.setView([s[1], s[2]], 18);
+}
+function stationDone(status, note) {
+  const P = S.proj, t = S.target; if (!P || !t || t.k !== "s") return;
+  if (!t.line) { S.target = null; $("#navbox").classList.remove("on"); return; }      // a drone line start: nothing to record
+  const D = svDone(P); D[t.id] = {line: t.line, status, note: note || "", lat: S.me ? +S.me.lat.toFixed(7) : t.lat, lon: S.me ? +S.me.lon.toFixed(7) : t.lon,
+    acc: S.me ? Math.round(S.me.acc) : "", t: nowStamp()};
+  LS.set("svy_" + P.id, D); markDirty(P.id); drawSurvey();
+  const sv = P.survey.ground, l = sv.lines.find(x => x.id === t.line);
+  const nextId = S.walk && S.walk.line === t.line ? S.walk.order.find(id => !D[id]) : null;
+  if (nextId) { const s = lineStations("ground", l).find(x => x[0] === nextId); toast(status === "done" ? `✓ ${t.id}` : `Skipped ${t.id}`, 1200); goStation(l, s); return; }
+  toast(`${t.line} finished – going to the nearest line not done`, 3000); setTimeout(() => walkLine(null), 300);
+}
+
+// ------------------------------------------------------------------ measure strike and dip with the phone (lay it on the surface)
+const CL = {on: false, buf: [], cb: null};
+function declination() { const P = S.proj, sv = P && P.survey; const d = sv && (sv.ground || sv.drone) && (sv.ground || sv.drone).decl;
+  const own = LS.get("decl", null); return own != null ? own : (Number.isFinite(d) ? d : null); }
+function clinoRead(e) {
+  let a = e.alpha, b = e.beta, g = e.gamma; if (b == null || g == null) return;
+  if (typeof e.webkitCompassHeading === "number") a = 360 - e.webkitCompassHeading; else if (!e.absolute && e.type !== "deviceorientationabsolute") a = null;
+  const r = Math.PI / 180, cb = Math.cos(b * r), sb = Math.sin(b * r), cg = Math.cos(g * r), sg = Math.sin(g * r);
+  const dip = Math.acos(Math.min(1, Math.abs(cb * cg))) / r;                   // the screen's tilt from level
+  let dd = null;
+  if (a != null) { const ca = Math.cos(a * r), sa = Math.sin(a * r);
+    let nx = ca * sg + sa * sb * cg, ny = sa * sg - ca * sb * cg, nz = cb * cg;     // the screen's normal: east, north, up
+    if (nz < 0) { nx = -nx; ny = -ny; }
+    dd = ((Math.atan2(nx, ny) / r) + 360 + (declination() || 0)) % 360; }
+  CL.last = {dip, dd, t: Date.now()}; CL.buf.push(CL.last); if (CL.buf.length > 40) CL.buf.shift();
+  clinoShow();
+}
+function clinoAvg() {
+  const B = CL.buf.filter(x => Date.now() - x.t < 2000 && x.dd != null); if (B.length < 5) return null;
+  const sx = B.reduce((a, x) => a + Math.sin(x.dd * Math.PI / 180), 0), sy = B.reduce((a, x) => a + Math.cos(x.dd * Math.PI / 180), 0);
+  const dd = ((Math.atan2(sx, sy) * 180 / Math.PI) + 360) % 360, dip = B.reduce((a, x) => a + x.dip, 0) / B.length;
+  const spread = Math.max(...B.map(x => Math.min(Math.abs(x.dd - dd), 360 - Math.abs(x.dd - dd))), ...B.map(x => Math.abs(x.dip - dip)));
+  return {dd: Math.round(dd), dip: Math.round(dip), strike: Math.round((dd + 270) % 360), spread: Math.round(spread), n: B.length};
+}
+function clinoShow() {
+  if (!$("#cl-dip")) return; const v = CL.last; if (!v) return;
+  $("#cl-dip").textContent = Math.round(v.dip) + "°"; $("#cl-dd").textContent = v.dd == null ? "no compass" : String(Math.round(v.dd)).padStart(3, "0") + "° " + compass(v.dd);
+  $("#cl-strike").textContent = v.dd == null ? "–" : String(Math.round((v.dd + 270) % 360)).padStart(3, "0") + "°";
+  const av = clinoAvg(); if (av) CL.avg = av; $("#cl-steady").textContent = !av ? "Hold the phone still on the surface…" : av.spread <= 3 ? "Steady ✓ – tap Use" : `Moving (±${av.spread}°) – hold still`;
+  $("#cl-steady").style.color = av && av.spread <= 3 ? "#1B7F4B" : "#B5651D"; $("#cl-use").disabled = !av;
+}
+async function openClino(cb) {
+  CL.cb = cb; CL.buf = []; CL.avg = null; CL.last = null;
+  try { if (/iPhone|iPad|iPod/.test(navigator.userAgent) && typeof DeviceOrientationEvent !== "undefined" && DeviceOrientationEvent.requestPermission) {
+    const r = await DeviceOrientationEvent.requestPermission(); if (r !== "granted") return toast("Allow motion and orientation for the phone measurement (Settings › Safari)"); } } catch (e) {}
+  const dec = declination(), bg = $("#clino");
+  bg.innerHTML = `<div class="in"><h2 style="margin:0 0 4px">Measure with the phone</h2>
+    <p class="mute" style="margin-top:0;font-size:13.5px">Lay the back of the phone flat on the rock surface (vein, joint, bedding). Keep it away from the vehicle, hammers and magnetic rock.</p>
+    <div class="grid3" style="text-align:center;margin:10px 0"><div><div class="mute">Dip</div><div id="cl-dip" style="font-size:30px;font-weight:700">–</div></div>
+      <div><div class="mute">Dips towards</div><div id="cl-dd" style="font-size:20px;font-weight:700;margin-top:6px">–</div></div>
+      <div><div class="mute">Strike</div><div id="cl-strike" style="font-size:24px;font-weight:700;margin-top:3px">–</div></div></div>
+    <div id="cl-steady" style="text-align:center;font-weight:650;margin-bottom:8px">Hold the phone still on the surface…</div>
+    <label style="font-size:13.5px">Compass correction (declination) °<input id="cl-dec" type="number" step="0.1" value="${dec ?? ""}" placeholder="e.g. -12"></label>
+    <p class="mute" style="font-size:12.5px;margin:4px 0 8px">${dec != null ? "From this project's survey plan, or as you set it." : "Not set: readings are against magnetic north. Tapeza's survey plan gives about −12° around Bulawayo."} Check against a compass now and then.</p>
+    <div class="row" style="gap:8px"><button class="btn pri grow" id="cl-use" disabled>Use this reading</button><button class="btn" id="cl-x">Cancel</button></div></div>`;
+  bg.style.display = "flex"; CL.on = true;
+  $("#cl-dec").onchange = e => { const v = parseFloat(e.target.value); LS.set("decl", Number.isFinite(v) ? v : null); CL.buf = []; };
+  const stop = () => { CL.on = false; bg.style.display = "none"; window.removeEventListener("deviceorientationabsolute", clinoRead, true); window.removeEventListener("deviceorientation", clinoRead, true); };
+  window.addEventListener("deviceorientationabsolute", clinoRead, true); window.addEventListener("deviceorientation", clinoRead, true);
+  $("#cl-x").onclick = stop;
+  $("#cl-use").onclick = () => { const av = clinoAvg() || CL.avg; if (!av) return; stop(); try { navigator.vibrate && navigator.vibrate(80); } catch (e) {} CL.cb && CL.cb(av); };
+  setTimeout(() => { if (CL.on && !CL.last) $("#cl-steady").textContent = "No tilt sensor answer – this phone or browser may not allow it. Type the reading instead."; }, 3000);
+}
+
+// ------------------------------------------------------------------ ruler: on the map (tap points) and on the screen (mm)
+const RU = {pts: [], lay: null};
+function openRuler() {
+  openSheet(`<h2 style="margin:0 0 6px">Ruler</h2>
+    <div class="list"><button class="opt" id="ru-map" style="width:100%;border:0;background:none;font:inherit;color:inherit;text-align:left"><span class="ic">🗺</span><div class="grow"><b>Measure on the map</b><div class="mute" style="font-size:13px">Tap points: distance, direction, and the area when you close the shape</div></div></button>
+      <button class="opt" id="ru-walk" style="width:100%;border:0;background:none;font:inherit;color:inherit;text-align:left"><span class="ic">🚶</span><div class="grow"><b>Measure by walking (GPS)</b><div class="mute" style="font-size:13px">Mark a start, walk, read the distance and direction</div></div></button>
+      <button class="opt" id="ru-scr" style="width:100%;border:0;background:none;font:inherit;color:inherit;text-align:left"><span class="ic">📏</span><div class="grow"><b>Ruler on the screen</b><div class="mute" style="font-size:13px">Millimetres, for vein width, grain size and samples</div></div></button></div>`);
+  $("#ru-map").onclick = rulerMap; $("#ru-walk").onclick = rulerWalk; $("#ru-scr").onclick = rulerScreen;
+}
+function rulerBar(html) { const b = $("#rubar"); b.innerHTML = html; b.style.display = "flex"; }
+function rulerStop() { map.off("click", rulerClick); if (RU.lay) map.removeLayer(RU.lay); RU.lay = null; RU.pts = []; RU.walk = null; $("#rubar").style.display = "none"; }
+function rulerClick(e) { RU.pts.push([e.latlng.lat, e.latlng.lng]); rulerDraw(); }
+function polyArea(pts) {                                  // m², on a local flat projection
+  const la0 = pts[0][0] * Math.PI / 180, R = 6371008.8, xy = pts.map(p => [p[1] * Math.PI / 180 * R * Math.cos(la0), p[0] * Math.PI / 180 * R]);
+  let a = 0; for (let i = 0; i < xy.length; i++) { const [x1, y1] = xy[i], [x2, y2] = xy[(i + 1) % xy.length]; a += x1 * y2 - x2 * y1; } return Math.abs(a) / 2; }
+function rulerDraw() {
+  RU.lay.clearLayers(); const P = RU.pts; let tot = 0;
+  P.forEach(p => L.circleMarker(p, {radius: 5, color: "#fff", weight: 2, fillColor: "#E65100", fillOpacity: 1}).addTo(RU.lay));
+  if (P.length > 1) L.polyline(P, {color: "#E65100", weight: 3}).addTo(RU.lay);
+  for (let i = 1; i < P.length; i++) tot += distBrg(P[i - 1], P[i])[0];
+  const last = P.length > 1 ? distBrg(P[P.length - 2], P[P.length - 1]) : null;
+  const closed = P.length > 2 && RU.closed;
+  if (closed) L.polygon(P, {color: "#E65100", weight: 2, fillOpacity: 0.15}).addTo(RU.lay);
+  rulerBar(`<div class="grow"><b>${P.length < 2 ? "Tap the map to add points" : fmtDist(tot + (closed ? distBrg(P[P.length - 1], P[0])[0] : 0))}</b>
+    <div class="mute" style="font-size:12.5px">${last ? `last piece ${fmtDist(last[0])} towards ${Math.round(last[1])}° ${compass(last[1])}` : ""}${closed ? ` · area ${(polyArea(P) / 10000).toFixed(2)} ha (${Math.round(polyArea(P)).toLocaleString()} m²)` : ""}</div></div>
+    <button class="btn sm" id="ru-undo">Undo</button>${P.length > 2 ? `<button class="btn sm" id="ru-close">${closed ? "Open" : "Area"}</button>` : ""}<button class="btn sm pri" id="ru-done">Done</button>`);
+  $("#ru-undo").onclick = () => { RU.pts.pop(); RU.closed = false; rulerDraw(); };
+  if ($("#ru-close")) $("#ru-close").onclick = () => { RU.closed = !RU.closed; rulerDraw(); };
+  $("#ru-done").onclick = rulerStop;
+}
+function rulerMap() { rulerStop(); closeSheet(); show("map"); RU.lay = L.layerGroup().addTo(map); RU.closed = false; map.on("click", rulerClick); rulerDraw(); }
+function rulerWalk() {
+  rulerStop(); closeSheet(); show("map"); startGPS(); RU.lay = L.layerGroup().addTo(map);
+  const tick = () => { if (!RU.walk) return;
+    if (!RU.walk.a) { rulerBar(`<div class="grow"><b>Stand at the start point</b><div class="mute" style="font-size:12.5px">${S.me ? `GPS ±${Math.round(S.me.acc)} m` : "waiting for GPS"}</div></div><button class="btn sm pri" id="ru-a">Mark start</button><button class="btn sm" id="ru-done">Done</button>`);
+      $("#ru-a").onclick = () => { if (!S.me) return toast("No GPS fix yet"); RU.walk.a = [S.me.lat, S.me.lon, S.me.acc]; tick(); }; }
+    else { const [d, b] = S.me ? distBrg(RU.walk.a, [S.me.lat, S.me.lon]) : [0, 0];
+      RU.lay.clearLayers(); L.circleMarker(RU.walk.a, {radius: 6, color: "#fff", weight: 2, fillColor: "#E65100", fillOpacity: 1}).addTo(RU.lay);
+      if (S.me) L.polyline([RU.walk.a, [S.me.lat, S.me.lon]], {color: "#E65100", weight: 3, dashArray: "6 5"}).addTo(RU.lay);
+      rulerBar(`<div class="grow"><b>${fmtDist(d)}</b> <span class="mute">towards ${Math.round(b)}° ${compass(b)}</span><div class="mute" style="font-size:12.5px">± about ${Math.round((RU.walk.a[2] || 5) + (S.me ? S.me.acc : 5))} m from GPS</div></div><button class="btn sm" id="ru-a2">New start</button><button class="btn sm pri" id="ru-done">Done</button>`);
+      $("#ru-a2").onclick = () => { RU.walk.a = null; tick(); }; }
+    $("#ru-done").onclick = rulerStop; };
+  RU.walk = {a: null, timer: setInterval(() => RU.walk ? tick() : null, 1000)}; tick();
+}
+function rulerScreen() {
+  closeSheet(); const pxmm = LS.get("pxmm", null) || (96 / 25.4) * (window.devicePixelRatio > 2 ? 1.02 : 1), bg = $("#clino");
+  const draw = k => { const w = Math.min(window.innerWidth - 20, 400), mm = Math.floor((w - 20) / k);
+    let t = ""; for (let i = 0; i <= mm; i++) { const h = i % 10 === 0 ? 34 : i % 5 === 0 ? 24 : 14;
+      t += `<line x1="${10 + i * k}" y1="0" x2="${10 + i * k}" y2="${h}" stroke="#1F3864" stroke-width="${i % 10 === 0 ? 1.6 : 1}"/>` + (i % 10 === 0 ? `<text x="${10 + i * k}" y="50" font-size="12" text-anchor="middle" fill="#1F3864">${i / 10}</text>` : ""); }
+    return `<svg width="${w}" height="58" style="display:block;background:#FFF8E1;border-radius:6px">${t}</svg>`; };
+  const ui = k => { bg.innerHTML = `<div class="in" style="background:#fff"><h2 style="margin:0 0 4px">Ruler (cm)</h2>${draw(k)}
+    <p class="mute" style="font-size:13px">Lay the sample against the top edge of the screen. Screens differ: check it once with a bank card (85.6 mm wide).</p>
+    <label style="font-size:13.5px">Card check: stretch the bar to the card's width<input id="rs-k" type="range" min="2" max="9" step="0.01" value="${k}"></label>
+    <div style="height:14px;width:${85.6 * k}px;background:#1F3864;border-radius:3px;margin:6px 0 10px"></div>
+    <div class="row" style="gap:8px"><button class="btn pri grow" id="rs-save">Save the card check</button><button class="btn" id="rs-x">Close</button></div></div>`;
+    $("#rs-k").oninput = e => ui(+e.target.value); $("#rs-save").onclick = () => { LS.set("pxmm", k); toast("Ruler set for this phone"); };
+    $("#rs-x").onclick = () => bg.style.display = "none"; };
+  ui(pxmm); bg.style.display = "flex";
+}
+
+// ------------------------------------------------------------------ keep the screen on while guiding (a web app stops GPS when the screen locks)
+const WL = {lock: null};
+async function keepAwake(on) {
+  if (LS.get("awake", true) === false) on = false;
+  try { if (on && !WL.lock && navigator.wakeLock) { WL.lock = await navigator.wakeLock.request("screen"); WL.lock.addEventListener("release", () => WL.lock = null); }
+    else if (!on && WL.lock) { await WL.lock.release(); WL.lock = null; } } catch (e) {}
+}
+const guiding = () => !!(S.target || (RU && RU.walk) || DR);
+setInterval(() => keepAwake(guiding()), 3000);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { WL.lock = null; keepAwake(guiding()); } });
+
+// ------------------------------------------------------------------ route planning: the shortest walk through the targets
+const PLAN = {layer: null};
+function tourOrder(start, pts, back) {              // nearest neighbour, then 2-opt and or-opt; distances in metres, straight line
+  const n = pts.length; if (!n) return [];
+  const all = [start, ...pts], D = all.map(a => all.map(b => distBrg(a, b)[0]));
+  let tour = [], left = new Set(pts.map((_, i) => i + 1)), cur = 0;
+  while (left.size) { let bi = null; for (const j of left) if (bi == null || D[cur][j] < D[cur][bi]) bi = j; tour.push(bi); left.delete(bi); cur = bi; }
+  const len = t => { let s = D[0][t[0]]; for (let i = 1; i < t.length; i++) s += D[t[i - 1]][t[i]]; return s + (back ? D[t[t.length - 1]][0] : 0); };
+  let improved = true, guard = 0;
+  while (improved && guard++ < 200) { improved = false;
+    for (let i = 0; i < n - 1; i++) for (let k = i + 1; k < n; k++) {
+      const t2 = tour.slice(0, i).concat(tour.slice(i, k + 1).reverse(), tour.slice(k + 1));
+      if (len(t2) < len(tour) - 0.5) { tour = t2; improved = true; } }
+    for (let i = 0; i < n; i++) for (let j = 0; j <= n; j++) {         // move one stop elsewhere
+      if (j === i || j === i + 1) continue; const t2 = tour.slice(), [x] = t2.splice(i, 1); t2.splice(j > i ? j - 1 : j, 0, x);
+      if (len(t2) < len(tour) - 0.5) { tour = t2; improved = true; } } }
+  return tour.map(i => i - 1);
+}
+function planSheet() {
+  const P = S.proj; if (!P || !(P.targets || []).length) return toast("Load a project with targets first");
+  const st = LS.get("plancfg", {which: "p12", order: "short", back: true, speed: 4, stop: 15});
+  openSheet(`<h2 style="margin:0 0 6px">Plan the route</h2>
+    <p class="mute" style="margin-top:0">The shortest order to walk through the targets you have not checked yet, from where you are now.</p>
+    <label class="f">Which targets</label><div class="seg" id="pl-which"><button data-v="p1">Priority 1</button><button data-v="p12">Priority 1 and 2</button><button data-v="all">All</button></div>
+    <label class="f">Order</label><div class="seg" id="pl-order"><button data-v="short">Shortest overall</button><button data-v="prio">Priority 1 first</button></div>
+    <label class="f">End</label><div class="seg" id="pl-back"><button data-v="1">Back to the start (vehicle)</button><button data-v="0">At the last target</button></div>
+    <div class="row" style="gap:10px;margin-top:8px"><label class="grow">Walking speed (km/h)<input id="pl-sp" type="number" min="1" max="8" step="0.5" value="${st.speed}"></label>
+      <label class="grow">Minutes at each target<input id="pl-st" type="number" min="0" max="120" step="5" value="${st.stop}"></label></div>
+    <button class="btn pri" id="pl-go" style="width:100%;margin-top:12px">Plan</button><div id="pl-out"></div>`);
+  const seg = (id, key) => { $$(`#${id} button`).forEach(b => { b.classList.toggle("on", String(st[key]) === b.dataset.v || (key === "back" && String(+st.back) === b.dataset.v));
+    b.onclick = () => { st[key] = key === "back" ? b.dataset.v === "1" : b.dataset.v; seg(id, key); }; }); };
+  seg("pl-which", "which"); seg("pl-order", "order"); seg("pl-back", "back");
+  $("#pl-go").onclick = () => { st.speed = +$("#pl-sp").value || 4; st.stop = +$("#pl-st").value || 0; LS.set("plancfg", st); makePlan(st); };
+}
+function makePlan(st, only) {
+  const P = S.proj, me = S.me ? [S.me.lat, S.me.lon] : null, sk = skipped(P);
+  const cl = P.claim && P.claim.length ? P.claim : null;
+  const start = me || (cl ? [cl.reduce((a, c) => a + c[0], 0) / cl.length, cl.reduce((a, c) => a + c[1], 0) / cl.length] : [P.targets[0].lat, P.targets[0].lon]);
+  const T = P.targets.filter(t => statusOf(t.id) === "Not visited" && !sk.includes(t.id) &&
+    (only ? only.includes(t.id) : (st.which === "all" || (st.which === "p1" ? +t.priority === 1 : +t.priority <= 2))));
+  if (!T.length) { if ($("#pl-out")) $("#pl-out").innerHTML = '<p class="mute">No unchecked targets in that group.</p>'; return null; }
+  let order;
+  if (st.order === "prio") { order = []; let from = start;
+    for (const pr of [...new Set(T.map(t => +t.priority))].sort()) { const g = T.filter(t => +t.priority === pr);
+      const o = tourOrder(from, g.map(t => [t.lat, t.lon]), false).map(i => g[i]); order.push(...o); from = [o[o.length - 1].lat, o[o.length - 1].lon]; } }
+  else order = tourOrder(start, T.map(t => [t.lat, t.lon]), st.back).map(i => T[i]);
+  const legs = []; let prev = start, tot = 0;
+  for (const t of order) { const [d, b] = distBrg(prev, [t.lat, t.lon]); tot += d; legs.push({t, d, b, cum: tot}); prev = [t.lat, t.lon]; }
+  const back = st.back ? distBrg(prev, start)[0] : 0; tot += back;
+  const hrs = tot / 1000 / st.speed + order.length * st.stop / 60;
+  const plan = {pid: P.id, ids: order.map(t => t.id), start, back: st.back, made: nowStamp(), km: tot / 1000, hrs};
+  LS.set("plan_" + P.id, plan); drawPlan(plan);
+  if (!$("#pl-out")) return {plan, order, legs, tot, hrs};
+  $("#pl-out").innerHTML = `<div class="card" style="margin-top:10px"><b>${order.length} targets · ${fmtDist(tot)} walking · about ${hrs < 1 ? Math.round(hrs * 60) + " min" : hrs.toFixed(1) + " h"}</b>
+    <div class="mute" style="font-size:12.5px">${st.speed} km/h and ${st.stop} min at each target. Straight-line distances on the ground – allow extra for hills, rivers and fences.${me ? "" : " No GPS fix: starting from the claim centre."}</div></div>
+    <div class="list">${legs.map((l, i) => `<div class="it"><div class="pill" style="background:${PCOL[l.t.priority] || "#999"}">${i + 1}</div>
+      <div class="grow"><b>${esc(l.t.id)}</b> <span class="mute">P${esc(l.t.priority)}</span><div class="mute" style="font-size:13px">${fmtDist(l.d)} ${compass(l.b)}${l.d > 3000 ? " – drive this leg" : ""} · ${fmtDist(l.cum)} so far</div></div></div>`).join("")}
+      ${st.back ? `<div class="it"><div class="pill" style="background:#1F3864">↩</div><div class="grow">Back to the start <span class="mute">${fmtDist(back)}</span></div></div>` : ""}</div>
+    <button class="btn pri" id="pl-start" style="width:100%;margin-top:10px">Start – guide me to ${esc(order[0].id)}</button>
+    <button class="btn" id="pl-clear" style="width:100%;margin-top:6px">Clear the plan</button>`;
+  $("#pl-start").onclick = () => { goTo("t", order[0].id); };
+  $("#pl-clear").onclick = () => { LS.set("plan_" + P.id, null); drawPlan(null); closeSheet(); };
+  return {plan, order, legs, tot, hrs};
+}
+// ---- a target cannot be reached: skip it (today) or record it as no access, and recalculate the route
+const NOACCESS = ["Fence or private land", "River or flooding", "Thick bush", "Steep or unsafe ground", "Permission refused", "Other"];
+function cantReach(id) {
+  const P = S.proj; if (!P || !id) return;
+  openSheet(`<h2 style="margin:0 0 6px">Can't reach ${esc(id)}?</h2>
+    <p class="mute" style="margin-top:0">Tapeza will work out the route again from where you are, without ${esc(id)}.</p>
+    <div class="chips" id="na-why">${NOACCESS.map((r, i) => `<label><input type="radio" name="naw" value="${esc(r)}" ${i ? "" : "checked"}><span>${esc(r)}</span></label>`).join("")}</div>
+    <button class="btn pri" id="na-skip" style="width:100%;margin-top:12px">Skip it today and recalculate</button>
+    <button class="btn" id="na-rec" style="width:100%;margin-top:6px">Record it as no access, then recalculate</button>
+    <p class="mute" style="font-size:12.5px">Skip: it comes back tomorrow. Record: the administrator sees it as "Dropped (access or permission)" with your reason.</p>`);
+  const why = () => (document.querySelector('input[name="naw"]:checked') || {}).value || "";
+  $("#na-skip").onclick = () => { const k = {date: nowStamp().slice(0, 10), ids: [...skipped(P), id]}; LS.set("skip_" + P.id, k); closeSheet(); replan(id, why()); };
+  $("#na-rec").onclick = () => { closeSheet(); APR.replanAfter = {id, why: why()}; openForm("check", null, id, null);
+    const reason = why();
+    setTimeout(() => { const b = document.querySelector('[data-st="Dropped (access or permission)"]'); if (b) b.click();
+      const nt = $("#f-notes"); if (nt && !nt.value) nt.value = "No access: " + reason; }, 300); };
+}
+function replan(from, why) {
+  const P = S.proj; if (!P) return; S.target = null; $("#navbox").classList.remove("on");
+  const old = LS.get("plan_" + P.id, null);
+  if (old) {
+    const keep = old.ids.filter(x => x !== from);
+    const r = makePlan(Object.assign({}, LS.get("plancfg", {speed: 4, stop: 15}), {back: old.back, order: "short"}), keep);
+    if (!r) { toast("No targets left in today's plan"); return; }
+    toast(`Route recalculated without ${from}${why ? " (" + why.toLowerCase() + ")" : ""}: next ${r.order[0].id}, ${fmtDist(r.legs[0].d)} ${compass(r.legs[0].b)} · ${fmtDist(r.tot)} left`, 6000);
+    goTo("t", r.order[0].id);
+  } else {
+    const nb = S.me ? nearestToCheck(P, from) : null;
+    if (nb) { toast(`Skipped ${from}. Nearest target to check: ${nb.t.id}, ${fmtDist(nb.d)} ${compass(nb.b)}`, 6000); goTo("t", nb.t.id); }
+    else toast(`Skipped ${from}`);
+  }
+}
+function drawPlan(plan) {
+  if (PLAN.layer) { map.removeLayer(PLAN.layer); PLAN.layer = null; }
+  const P = S.proj; if (!plan || !P || plan.pid !== P.id) return;
+  const pts = [plan.start, ...plan.ids.map(id => { const t = P.targets.find(x => x.id === id); return t ? [t.lat, t.lon] : null; }).filter(Boolean)];
+  if (plan.back) pts.push(plan.start);
+  PLAN.layer = L.featureGroup([L.polyline(pts, {color: "#6A1B9A", weight: 3, dashArray: "8 6", opacity: 0.9}),
+    ...plan.ids.map((id, i) => { const t = P.targets.find(x => x.id === id); return t ? L.marker([t.lat, t.lon], {interactive: false,
+      icon: L.divIcon({className: "", html: `<div style="background:#6A1B9A;color:#fff;border-radius:10px;font:700 11px sans-serif;padding:1px 5px;transform:translate(8px,-18px)">${i + 1}</div>`})}) : null; }).filter(Boolean)]).addTo(map);
+}
+function planNext(P) {                              // the next unchecked target in today's plan, if there is a plan
+  const plan = P && LS.get("plan_" + P.id, null); if (!plan) return null;
+  const sk = skipped(P), left = plan.ids.filter(id => statusOf(id) === "Not visited" && !sk.includes(id));
+  if (!left.length) return null; const t = P.targets.find(x => x.id === left[0]); if (!t) return null;
+  const [d, b] = distBrg([S.me.lat, S.me.lon], [t.lat, t.lon]);
+  return {t, d, b, n: plan.ids.length - left.length + 1, of: plan.ids.length};
+}
+$("#b-plan").onclick = planSheet;
+$("#b-ruler").onclick = openRuler;
+$("#b-awake").checked = LS.get("awake", true) !== false; $("#b-awake").onchange = e => { LS.set("awake", e.target.checked); keepAwake(guiding()); };
+$("#b-survey").onclick = () => openSurvey();
+$("#b-survey2").onclick = () => openSurvey();
+
 // ------------------------------------------------------------------ navigation to a target / collar
 function itemById(k, id) {
   const P = S.proj; if (!P) return null;
@@ -323,7 +712,7 @@ function goTo(k, id) {
   const it = itemById(k, id); if (!it) return;
   S.target = {k, id, lat: it.lat, lon: it.lon, name: k === "c" ? `Collar ${it.id}` : k === "t" ? `Target ${it.id}` : it.id};
   $("#navbox").classList.add("on"); show("map"); closeSheet();
-  startGPS(); updateNav();
+  startGPS(); updateNav(); setTimeout(approach, 0);
   if (S.me) map.fitBounds(L.latLngBounds([[S.me.lat, S.me.lon], [it.lat, it.lon]]).pad(0.3)); else map.setView([it.lat, it.lon], 17);
 }
 function updateNav() {
@@ -333,15 +722,20 @@ function updateNav() {
   if (!S.me) { $("#navdist").textContent = "Waiting for GPS"; $("#navbrg").textContent = ""; return; }
   const [d, b] = distBrg([S.me.lat, S.me.lon], [S.target.lat, S.target.lon]);
   $("#navdist").textContent = fmtDist(d);
-  $("#navbrg").textContent = `Bearing ${Math.round(b)}° ${compass(b)}` + (d < Math.max(10, S.me.acc) ? " · you are there" : "");
+  $("#navbrg").textContent = `Bearing ${Math.round(b)}° ${compass(b)}` + (d < Math.max(S.target.k === "s" ? 4 : 10, S.me.acc) ? " · you are there" : "")
+    + (S.target.k === "s" && S.target.line ? offLine() : "");
+  $("#nav-rec").textContent = S.target.k === "s" ? "Done ✓ next" : "Record";
+  if (S.target.k === "s" && d < Math.max(4, S.me.acc) && S.target.buzz !== S.target.id) { S.target.buzz = S.target.id; try { navigator.vibrate && navigator.vibrate(150); } catch (e) {} }
   const rot = S.heading == null ? b : b - S.heading;
   $("#arrg").setAttribute("transform", `rotate(${rot} 50 50)`);
   $("#hdgtxt").textContent = S.heading == null ? "north up" : `facing ${Math.round(S.heading)}°`;
   L.polyline([[S.me.lat, S.me.lon], [S.target.lat, S.target.lon]], {color: "#D7263D", weight: 2, dashArray: "6 6"}).addTo(G.line);
 }
+$("#nav-cant").onclick = () => { if (S.target && S.target.k === "t") cantReach(S.target.id);
+  else if (S.target && S.target.k === "s") { const why = prompt("Station skipped – why? (e.g. fence, river, power line)", "") ; if (why !== null) stationDone("skipped", why); } };
 $("#nav-stop").onclick = () => { S.target = null; $("#navbox").classList.remove("on"); G.line.clearLayers(); };
-$("#nav-rec").onclick = () => { if (!S.target) return; openForm(S.target.k === "t" ? "check" : "peg", null, S.target.k === "t" ? S.target.id : null, S.target.k === "c" ? S.target.id : null); };
-$("#nav-info").onclick = () => S.target && showItem(S.target.k, S.target.id);
+$("#nav-rec").onclick = () => { if (!S.target) return; if (S.target.k === "s") return stationDone("done"); openForm(S.target.k === "t" ? "check" : "peg", null, S.target.k === "t" ? S.target.id : null, S.target.k === "c" ? S.target.id : null); };
+$("#nav-info").onclick = () => S.target && (S.target.k === "s" ? openSurvey(S.target.line) : showItem(S.target.k, S.target.id));
 
 // ------------------------------------------------------------------ views
 function show(v) {
@@ -384,30 +778,21 @@ function showItem(k, id) {
     const top = Math.max(1, 100 - Math.round(+it.lpct || 0));
     d = `<h2 style="margin:0 0 4px;padding-right:44px">Target ${esc(id)} <span class="tag" style="background:${PCOL[it.priority] || "#eee"};color:#fff;border:0">Priority ${esc(it.priority)}</span></h2>
       <div class="mute" style="margin-bottom:8px">${esc(here)}</div>
-      ${it.conf || it.ready ? `<div style="margin:2px 0 8px">${it.conf ? `<span class="tag" style="background:${/High|Confirmed/.test(it.conf) ? "#2E7D32" : /Moderate/.test(it.conf) ? "#F9A825" : "#9E9E9E"};color:#fff;border:0">${esc(it.conf.split(" (")[0])} confidence</span> ` : ""}${it.ready ? `<span class="tag" style="border-color:${/^Ready to drill/.test(it.ready) ? "#2E7D32" : /^Ready after/.test(it.ready) ? "#F9A825" : "#C62828"}">${esc(it.ready)}</span>` : ""}</div>` : ""}
       <div class="grid2" style="margin:4px 0 12px"><button class="btn pri" data-go>Go</button><button class="btn pri" data-rec="check">Record check</button>
       <button class="btn" data-rec="sample">Sample</button><button class="btn" data-rec="measure">Strike / dip</button></div>
       <div class="card" style="margin:0 0 10px;padding:12px;font-size:15px"><b>In short:</b> ${esc(pl)} ${dep ? "Could be " + esc(dep.replace(/^possibly /, "")) + ". " : ""}${it.check ? "Look for: " + esc(it.check.replace(/^field visit:\s*/i, "")) + "." : ""}</div>
-      ${kv([["Status", st], ["Host rock", it.host], ["Structural trap", it.trap],
-            ["Old workings", it.work && +it.work > 0 ? `${it.work} within 100 m (LiDAR)` : ""],
-            ["Minerals (hyperspectral)", it.hsi], ["Position", it.x ? `${Math.round(it.x)} E, ${Math.round(it.y)} N (UTM ${S.proj.zone}${S.proj.south ? "S" : "N"})` : coordTxt(it.lat, it.lon)]])}
+      ${kv([["Status", st], ["Rock you may find", it.host],
+            ["Old workings", it.work && +it.work > 0 ? `${it.work} within 100 m` : ""],
+            ["Position", it.x ? `${Math.round(it.x)} E, ${Math.round(it.y)} N (UTM ${S.proj.zone}${S.proj.south ? "S" : "N"})` : coordTxt(it.lat, it.lon)],
+            ["Latitude, longitude", `${(+it.lat).toFixed(6)}, ${(+it.lon).toFixed(6)}`]])}
       ${it.next ? `<h3>What to do there</h3><div style="font-size:14.5px">${esc(it.next)}</div>` : ""}
-      ${it.ev ? `<h3>Why it was picked</h3><div style="font-size:14px">${esc(it.ev).split("; ").map(x => "• " + x).join("<br>")}</div>` : ""}
       ${recs.length ? `<h3>Recorded here (${recs.length})</h3><div class="list">${recs.map(recRow).join("")}</div>` : ""}
-      <details class="more"><summary>More detail (for geologists)</summary>
-      ${kv([["Deposit model", it.deposit], ["Main satellite signal", it.signal], ["Score made of", it.reason],
-            ["Magnetics", [it.trough ? "on a magnetite-destruction trough" : "", it.euler ? `magnetic source about ${Math.round(it.euler)} m deep (Euler)` : "",
-              it.m3low ? `3D model: low from ${Math.round(it.m3low)} m` : "", it.m3high ? `3D model: high from ${Math.round(it.m3high)} m` : ""].filter(Boolean).join(" · ")],
-            ["Linked along structure to", it.support], ["Score class", it.ca ? `${it.ca} (concentration–area)` : ""],
-            ["Second opinion (rules)", it.fz ? `Priority ${it.fz}${it.fzv && it.fzv !== "agrees" ? " – " + it.fzv.replace("rule-based opinion ", "") + " than the points" : " – agrees"}` : ""],
-            ["Learned model", it.lpct ? `in the top ${top}% of the area` : ""], ["Raised by", clean(it.lup)], ["Lowered by", clean(it.ldn)],
-            ["Expected hit rate", it.hit ? `${Math.round(+it.hit * 100)}%` : ""], ["Latitude, longitude", `${(+it.lat).toFixed(6)}, ${(+it.lon).toFixed(6)}`]])}
-      </details>`;
+      <p class="mute" style="font-size:12.5px">Why it was picked, and the technical detail, are in the reports.</p>`;
   } else if (k === "c") {
     d = `<h2 style="margin:0 0 4px">Collar ${esc(id)}${it.pri ? ` <span class="tag">#${esc(it.pri)} to drill</span>` : ""}</h2><div class="mute" style="margin-bottom:8px">${esc(here)}</div>
       <div class="grid2" style="margin:4px 0 12px"><button class="btn pri" data-go>Go</button><button class="btn" data-rec="peg">Peg it here</button></div>
-      ${kv([["Target", it.target], ["Method", it.method], ["Azimuth / dip", `${it.az}° / ${it.dip}°`], ["Depth", it.len ? `${it.len} m` : ""],
-            ["Confidence", it.conf], ["Collar", `${it.x} E, ${it.y} N` + (it.rl ? `, RL ${it.rl}` : "")], ["Purpose", it.purpose], ["Stage", it.stage]])}
+      ${kv([["Target", it.target], ["Method", it.method], ["Drill direction", `${it.az}° (compass bearing)`], ["Angle down", `${Math.abs(it.dip)}°`], ["Hole length", it.len ? `${it.len} m` : ""],
+            ["Position", `${it.x} E, ${it.y} N` + (it.rl ? `, height ${it.rl} m` : "")], ["Purpose", it.purpose]])}
       <p class="mute">Peg the collar with averaged GPS, then sight the azimuth line with a compass for the rig.</p>`;
   } else {
     d = `<h2>${esc(it.name || it.id)}</h2>${kv(Object.entries(it).filter(([a]) => !["lat", "lon", "id"].includes(a)))}<div class="row" style="margin-top:10px"><button class="btn pri" data-go>Go</button></div>`;
@@ -424,7 +809,7 @@ function renderTargets() {
   if (!P) { el.innerHTML = emptyMsg(); return; }
   const me = S.me ? [S.me.lat, S.me.lon] : null;
   let items = [];
-  if (S.tseg === "t") items = P.targets.map(t => ({k: "t", id: t.id, title: `Target ${t.id}`, sub: [t.conf ? t.conf.split(" (")[0] + " confidence" : "", t.ready ? t.ready.replace("Not ready: ", "Not ready – ") : "", t.deposit || "", t.signal || ""].filter(Boolean).join(" · "), col: PCOL[t.priority] || "#F2D02B",
+  if (S.tseg === "t") items = P.targets.map(t => ({k: "t", id: t.id, title: `Target ${t.id}`, sub: [`Priority ${t.priority}`, S.me ? fmtDist(distBrg([S.me.lat, S.me.lon], [t.lat, t.lon])[0]) + " away" : ""].filter(Boolean).join(" · "), col: PCOL[t.priority] || "#F2D02B",
     badge: "P" + t.priority, st: statusOf(t.id), lat: t.lat, lon: t.lon, sort: t.priority * 1000 + (t.rank || 0)}));
   else if (S.tseg === "c") items = P.collars.map(c => ({k: "c", id: c.id, title: `${c.pri ? "#" + c.pri + " " : ""}${c.id}`, sub: `${c.method || "RC"} · az ${c.az}° dip ${c.dip}° · ${c.len} m · ${c.conf || ""}`,
     col: "#1F3864", badge: "DH", lat: c.lat, lon: c.lon, sort: c.pri || 999}));
@@ -446,9 +831,10 @@ const emptyMsg = () => `<div class="empty"><svg viewBox="0 0 24 24"><circle cx="
 // ------------------------------------------------------------------ records
 function recRow(r) {
   const t = KIND[r.kind];
-  const sub = r.kind === "check" ? r.status : r.kind === "sample" ? `${r.stype || ""}${r.target ? " · " + r.target : ""}`
+  let sub = r.kind === "check" ? r.status : r.kind === "sample" ? `${r.stype || ""}${r.target ? " · " + r.target : ""}`
     : r.kind === "measure" ? `${r.mtype} ${r.strike ?? "?"}/${r.dip ?? "?"}${r.target ? " · " + r.target : ""}`
     : r.kind === "line" || r.kind === "area" ? `${r.stype2 || ""}${r.size ? " · " + r.size : ""}` : (r.wtype || r.ptype || r.notes || "");
+  if ((r.minerals || []).length) sub = sub + (sub ? " · " : "") + r.minerals.map(m => m.name).join(", ");
   return `<div class="it" data-rid="${esc(r.id)}"><div class="pill" style="background:${t[1]}">${esc(t[0][0])}</div><div class="grow"><div style="font-weight:600">${esc(r.label || t[0])}</div>
     <div class="mute" style="font-size:13px">${esc(sub)}</div></div><div class="mute" style="font-size:12px;text-align:right">${esc(r.time.slice(5))}${r.photos?.length ? `<br>${r.photos.length} photo` : ""}</div></div>`;
 }
@@ -467,6 +853,7 @@ $$("[data-new]").forEach(b => b.onclick = () => openForm(b.dataset.new));
 const TILES = [["sample", "🧪", "Sample", "rock, soil, channel"], ["measure", "📐", "Strike / dip", "vein, shear, contact"],
   ["point", "📷", "Photo or note", "anything else here"], ["working", "⛏️", "Old working", "shaft, pit, trench"],
   ["peg", "📍", "Peg / beacon", "claim corners, collars"], ["draw", "✏️", "Draw line or area", "contact, vein, old working"],
+  ["ident", "🔍", "Identify a mineral", "photo and simple tests"],
   ["check", "🎯", "Target check", "choose a target"]];
 function tilesHTML() {
   const nt = S.me ? nearestTarget(S.me.lat, S.me.lon, 150) : null;
@@ -476,7 +863,10 @@ function tilesHTML() {
   return hint + `<div class="tiles">${near}${TILES.map(t => nt && t[0] === "check" ? [t[0], t[1], "Another target", "choose from the list"] : t).map(([k, ic, n, sub]) => `<button class="tile" data-k="${k}"><span class="ic">${ic}</span>${n}<small>${sub}</small></button>`).join("")}</div>`;
 }
 function wireTiles(el) { el.querySelectorAll("[data-k]").forEach(b => b.onclick = () => { if (!S.proj) { openProjects(); return; }
-  if (b.dataset.k === "draw") return chooseDraw(); openForm(b.dataset.k, null, b.dataset.t || null); }); }
+  if (b.dataset.k === "draw") return chooseDraw();
+  if (b.dataset.k === "ident") { closeSheet(); return openIdentify({onPick: (name, conf, pid, exid) =>
+    openForm("point", {label: name, minerals: [{name, conf, ex: exid}], photos: pid ? [pid] : []}, nearestTarget(S.me ? S.me.lat : 0, S.me ? S.me.lon : 0, 150)?.[0] || null)}); }
+  openForm(b.dataset.k, null, b.dataset.t || null); }); }
 function pickNew() { openSheet(`<h2 style="margin:0 0 10px">Record here</h2>${tilesHTML()}`); wireTiles(sheetin); }
 function renderTiles() { const el = $("#rtiles"); if (!el) return; el.outerHTML = `<div id="rtiles">${tilesHTML()}</div>`; wireTiles($("#rtiles")); }
 
@@ -584,10 +974,10 @@ function openStereonet() {
     rose += "</svg>";
     const tg = [...new Set(all.map(m => m.target).filter(Boolean))];
     sheetin.querySelector("#sn-body").innerHTML = `${svg}
-      <div class="mute" style="font-size:12px;text-align:center;margin:2px 0 8px">Lower hemisphere, equal area · dots = poles${st.planes ? ", lines = planes" : ""} · ★ = mean of a type</div>
+      <div class="mute" style="font-size:12px;text-align:center;margin:2px 0 8px">Each dot is one reading${st.planes ? ", each line one surface" : ""} · ★ = the average of a type</div>
       <div class="list">${means.map(([t, a]) => { const mp = meanPlane(a);
         return `<div class="opt" style="cursor:default"><span class="ic" style="color:${MEAS_COL[t] || "#546E7A"}">●</span><div class="grow"><b>${esc(t)}</b> <span class="mute">(${a.length})</span>
-          <div style="font-size:14px">${a.length > 1 ? `mean strike ${String(mp.strike).padStart(3, "0")}°, dip ${mp.dip}° ${dirTxt(mp.dd)} <span class="mute">(dip direction ${String(mp.dd).padStart(3, "0")}°${mp.R < .8 ? ", spread out" : ""})</span>`
+          <div style="font-size:14px">${a.length > 1 ? `mean strike ${String(mp.strike).padStart(3, "0")}°, dip ${mp.dip}° ${dirTxt(mp.dd)} <span class="mute">(dips towards ${String(mp.dd).padStart(3, "0")}°${mp.R < .8 ? " – readings disagree, take a few more" : ""})</span>`
             : `strike ${Math.round(a[0].strike)}°, dip ${Math.round(a[0].dip)}° ${dirTxt(planeOf(a[0]).dd)}`}</div></div></div>`; }).join("")}</div>
       <div style="display:flex;align-items:center;gap:12px;margin-top:10px">${rose}<div class="mute" style="font-size:13px">Rose of strikes (${ms.length}), 10° petals.
         ${ms.length > 2 ? `Main trend about <b>${String(Math.round(circMeanStrike(ms.map(m => m.strike)))).padStart(3, "0")}°</b>.` : ""}</div></div>
@@ -642,13 +1032,26 @@ function wirePos(r) {
     }, 1000);
   };
 }
+let formMinerals = [];
+const CONF_TXT = {field: "field guess", lens: "hand lens", lab: "assay / lab"};
+function drawMins() {
+  const el = $("#f-mins"); if (!el) return;
+  el.innerHTML = formMinerals.length ? formMinerals.map((m, i) => `<label><span>${esc(m.name)} <small class="mute">${CONF_TXT[m.conf] || ""}</small>
+    <a href="#" data-up="${i}" title="Confirmed by assay" style="margin-left:4px">${m.conf === "lab" ? "" : "🧪"}</a> <a href="#" data-rm="${i}" aria-label="Remove">✕</a></span></label>`).join("")
+    : '<span class="mute" style="font-size:13px">none yet – identify or type below</span>';
+  el.querySelectorAll("[data-rm]").forEach(a => a.onclick = e => { e.preventDefault(); formMinerals.splice(+a.dataset.rm, 1); drawMins(); });
+  el.querySelectorAll("[data-up]").forEach(a => a.onclick = async e => { e.preventDefault(); const m = formMinerals[+a.dataset.up];
+    if (!confirm(`Mark ${m.name} as confirmed by assay or lab? The key learns more from confirmed minerals.`)) return;
+    m.conf = "lab"; if (m.ex) await upgradeExample(m.ex, "lab"); drawMins(); });
+}
+let wirePhotosRedraw = () => {};
 function photoBlock(r) {
   return `<label class="f">Photos</label><div class="mute" style="font-size:13px;margin:-2px 0 6px">Put a hammer, pen or scale card next to the rock. Each photo is stamped with the target, position, facing direction and time.</div><label class="btn" style="width:100%">Take or add photos<input type="file" id="f-ph" accept="image/*" capture="environment" multiple hidden></label><div class="thumbs" id="f-th"></div>`;
 }
 async function wirePhotos(r) {
   formPhotos = (r?.photos || []).slice();
   const th = $("#f-th");
-  const draw = async () => { th.innerHTML = ""; for (const id of formPhotos) { const p = await DB.get("photos", id); if (!p) continue;
+  const draw = async () => { wirePhotosRedraw = draw; th.innerHTML = ""; for (const id of formPhotos) { const p = await DB.get("photos", id); if (!p) continue;
     const im = document.createElement("img"); im.src = URL.createObjectURL(p.blob); im.title = "Tap to remove";
     im.onclick = () => { if (confirm("Remove this photo?")) { formPhotos = formPhotos.filter(x => x !== id); DB.del("photos", id); draw(); } }; th.appendChild(im); } };
   await draw();
@@ -747,7 +1150,8 @@ function openForm(kind, r = null, target = null, collar = null) {
       <div class="grid3"><div><label class="f">Strike °</label><input id="f-strike" type="number" min="0" max="360" inputmode="numeric" value="${esc(r.strike ?? "")}"></div>
       <div><label class="f">Dip °</label><input id="f-dip" type="number" min="0" max="90" inputmode="numeric" value="${esc(r.dip ?? "")}"></div>
       <div><label class="f">Dip direction °</label><input id="f-ddir" type="number" min="0" max="360" inputmode="numeric" value="${esc(r.ddir ?? "")}"></div></div>
-      <p class="mute" style="font-size:13px">Right-hand rule: dip direction = strike + 90°, filled in for you; change it if the dip is the other way.</p>`;
+      <button type="button" class="btn" id="f-clino" style="width:100%;margin-top:8px">📱 Measure with the phone – lay it flat on the rock surface</button>
+      <p class="mute" style="font-size:13px">Typing from a compass: dip direction = strike + 90°, filled in for you; change it if the dip is the other way.</p>`;
   } else if (kind === "working") {
     body = `<label class="f">Type</label><select id="f-wtype">${opt(WORK_TYPES, r.wtype || "Shaft")}</select>
       <label class="f">Name or number</label><input id="f-name" value="${esc(r.label || "")}" placeholder="e.g. Old shaft 1">
@@ -765,6 +1169,9 @@ function openForm(kind, r = null, target = null, collar = null) {
   } else {
     body = `<label class="f">Name</label><input id="f-name" value="${esc(r.label || "")}" placeholder="e.g. outcrop, gossan, access track">`;
   }
+  formMinerals = (r.minerals || []).slice();
+  if (["check", "sample", "point", "working"].includes(kind)) body += `<label class="f">Minerals seen</label><div id="f-mins" class="chips"></div>
+    <button type="button" class="btn" id="f-ident" style="width:100%;margin-top:4px">🔍 Identify a mineral</button>`;
   const ph = photoBlock(r), hasP = body.includes("__PHOTOS__");
   body = body.replace("__PHOTOS__", ph);
   openSheet(`<h2>${esc(KIND[kind][0])}${isNew ? "" : " – edit"}</h2>${body}${hasP ? "" : ph}
@@ -776,6 +1183,14 @@ function openForm(kind, r = null, target = null, collar = null) {
   wirePos(isNew ? null : r);
   wirePhotos(r);
   const rs_ = $("#f-reshape"); if (rs_) rs_.onclick = () => { closeSheet(); startDraw(kind, r); };
+  drawMins();
+  const fi = $("#f-ident"); if (fi) fi.onclick = () => openIdentify({onPick: (name, conf, pid, exid) => {
+    if (!formMinerals.some(m => m.name === name)) formMinerals.push({name, conf, ex: exid});
+    if (pid && !formPhotos.includes(pid)) { formPhotos.push(pid); wirePhotosRedraw(); }
+    drawMins(); }});
+  if ($("#f-clino")) $("#f-clino").onclick = () => openClino(v => {
+    $("#f-strike").value = v.strike; $("#f-dip").value = v.dip; $("#f-ddir").value = v.dd; $("#f-ddir").dataset.touched = "1";
+    const nt = $("#f-notes"); if (nt && !/phone-measured/.test(nt.value)) nt.value = (nt.value ? nt.value + " " : "") + `[phone-measured, ${v.n} readings, ±${v.spread}°]`; });
   const sk = $("#f-strike"), dd = $("#f-ddir");
   if (sk && dd) sk.oninput = () => { const s = parseFloat(sk.value); if (Number.isFinite(s) && !dd.dataset.touched) dd.value = Math.round((s + 90) % 360); };
   if (dd) dd.oninput = () => dd.dataset.touched = "1";
@@ -798,6 +1213,7 @@ function openForm(kind, r = null, target = null, collar = null) {
     if (kind === "working") Object.assign(rec, {wtype: v("f-wtype"), depth: n("f-depth"), strike: n("f-strike"), label: v("f-name") || v("f-wtype")});
     if (kind === "peg") Object.assign(rec, {ptype: v("f-ptype"), label: v("f-name") || v("f-ptype")});
     if (kind === "point") rec.label = v("f-name") || "Point";
+    if (document.getElementById("f-mins")) rec.minerals = formMinerals.slice();
     if (kind === "line" || kind === "area") {
       const g = r.geom || []; if (g.length < (kind === "line" ? 2 : 3)) return toast("The shape needs more points");
       const c = g.reduce((a, p) => [a[0] + p[0] / g.length, a[1] + p[1] / g.length], [0, 0]);
@@ -805,7 +1221,8 @@ function openForm(kind, r = null, target = null, collar = null) {
       rec.label = v("f-name") || rec.stype2;
     }
     if (rec.lat == null && kind !== "check") return toast("No position yet – wait for GPS or press Use GPS now");
-    await DB.put("records", rec); await loadRecords(); closeSheet(); toast("Saved on the phone");
+    await DB.put("records", rec); await loadRecords(); closeSheet(); toast("Saved on the phone"); setTimeout(approach, 400);
+    if (APR.replanAfter && rec.target === APR.replanAfter.id) { const a = APR.replanAfter; APR.replanAfter = null; setTimeout(() => replan(a.id, a.why), 600); }
     markDirty(rec.project);
   };
 }
@@ -850,6 +1267,8 @@ async function importPackage(file, opt = {}) {
   P.geology = [];
   for (const n of Object.keys(files).filter(n => /^Geology_\d+\.geojson$/.test(n)).sort()) {
     try { const gj = JSON.parse(await txt(n)); P.geology.push({key: n, name: (gj.features[0] && gj.features[0].properties.source) || "Geology", data: gj}); } catch (e) {} }
+  try { const sv = await txt("Survey_plan.json"); P.survey = sv ? JSON.parse(sv) : null; } catch (e) { P.survey = null; }
+  try { const ml = await txt("Mineral_library.json"); if (ml) { const k = await importMineralLibrary(JSON.parse(ml)); if (k && !opt.quiet) toast(`${k} mineral example(s) learned from colleagues`); } } catch (e) {}
   P.maps = [];
   for (const n of Object.keys(files).filter(n => /^Map_.*\.json$/.test(n))) {
     try { const m = JSON.parse(await txt(n)), im = files["Map_" + m.image];
@@ -941,6 +1360,13 @@ async function checkProjects(manual) {
     if (ib) { try { idx = JSON.parse(new TextDecoder().decode(await unlockTPZ(ib, pw))); } catch (e) { idx = null; } }
     if (!idx) { const lb = await fetchTPZ("index.tpz");          // the older shared list (before people had their own)
       if (lb) { try { idx = JSON.parse(new TextDecoder().decode(await unlockTPZ(lb, pw))); idx.legacy = true; } catch (e) {} } }
+    const jn = LS.get("join", null);
+    if (!idx && jn && jn.pw === pw) { LS.set("syncpw", pw); LS.set("synccode", code);
+      $("#syncmsg").innerHTML = "Your invitation is still being set up by the administrator. This phone checks by itself – your projects appear here once it is ready."; return; }
+    if (idx && jn && jn.pw === pw && !jn.ok) {                  // first opening of an invitation: is it this person?
+      if (!contactMatches(jn, idx)) { LS.set("syncpw", ""); LS.set("synccode", ""); LS.set("join", null);
+        $("#syncmsg").textContent = "This invitation was made for a different phone number or email. Ask the administrator to send you your own invitation."; toast("Invitation not for this phone number or email", 5000); return; }
+      jn.ok = true; LS.set("join", jn); toast(`Welcome, ${idx.user || ""} – you are in`, 4000); }
     if (!idx) { LS.set("syncpw", ""); LS.set("synccode", "");
       $("#syncmsg").textContent = "Passphrase not recognised. Check it with the administrator, or it may have been changed. (A new person's list can take up to 10 minutes to appear.)"; return; }
     LS.set("syncpw", pw); LS.set("synccode", code);
@@ -948,6 +1374,262 @@ async function checkProjects(manual) {
   } catch (e) { $("#syncmsg").textContent = "Could not check: " + e.message; }
   finally { SYNC.busy = false; renderSync(); }
 }
+// ---- invitations: a link with the person's passcode; they confirm their phone number or email
+const normPhone = p => { let d = String(p || "").replace(/\D/g, ""); if (d.startsWith("00")) d = d.slice(2); if (d.length === 10 && d[0] === "0") d = "263" + d.slice(1); return d; };
+const normEmail = e => { e = String(e || "").trim().toLowerCase(); return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e) ? e : ""; };
+function contactMatches(jn, idx) {
+  if (!idx.phone && !idx.email) return true;                   // an older list without contact details
+  const p = normPhone(jn.contact), e = normEmail(jn.contact);
+  return (p && idx.phone && p.slice(-9) === String(idx.phone).slice(-9)) || (e && idx.email && e === String(idx.email).toLowerCase());
+}
+function readJoinLink() {
+  const m = location.hash.match(/^#join=([A-Za-z0-9_-]+)/); if (!m) return null;
+  history.replaceState(null, "", location.pathname + location.search);
+  try { let t = m[1].replace(/-/g, "+").replace(/_/g, "/"); t += "=".repeat((4 - t.length % 4) % 4); return decodeURIComponent(escape(atob(t))); } catch (e) { return null; }
+}
+function enrol(pw) {
+  openSheet(`<h2 style="margin:0 0 6px">Welcome to Tapeza Field</h2>
+    <p class="mute" style="margin-top:0">You have been invited. To finish, confirm the phone number or email the invitation was sent to.</p>
+    <label class="f" for="en-c">Your phone number or email</label><input id="en-c" placeholder="e.g. 0772 123 456 or name@example.com" autocomplete="email" inputmode="email">
+    <button class="btn pri" id="en-go" style="width:100%;margin-top:12px">Join</button>
+    <p class="mute" style="font-size:13px">Then add the app to your home screen: iPhone – Safari › Share › Add to Home Screen; Android – Chrome › ⋮ › Install app.</p>`);
+  $("#en-go").onclick = () => { const c = $("#en-c").value.trim(); if (!normPhone(c) && !normEmail(c)) return toast("Type your phone number or email");
+    LS.set("devreq", null); LS.set("join", {pw, contact: c, at: nowStamp()}); LS.set("syncpw", ""); LS.set("synccode", "");
+    closeSheet(); show("send"); SYNC.busy = false; checkProjectsWith(pw); };
+}
+async function checkProjectsWith(pw) { LS.set("syncpw", pw); LS.set("synccode", ""); await checkProjects(false); }
+setTimeout(() => { const pw = readJoinLink(); if (pw) enrol(pw); }, 300);
+window.addEventListener("hashchange", () => { const pw = readJoinLink(); if (pw) enrol(pw); });
+
+const INV_WORDS = ("amber basalt beacon cobalt copper dolerite emerald falcon granite gravel harbour hilltop indigo jasper kopje " +
+  "lantern marula mopane nickel onyx pegmatite quartz reef sable shale tawny umber vein willow zircon").split(" ");
+function makePasscode() { const r = n => crypto.getRandomValues(new Uint32Array(1))[0] % n;
+  return [0, 1, 2].map(() => INV_WORDS[r(INV_WORDS.length)]).join("-") + "-" + (10 + r(90)); }
+function inviteText(name, pw) {
+  const link = location.origin + location.pathname + "#join=" + btoa(unescape(encodeURIComponent(pw))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const first = (name || "").split(" ")[0];
+  const sender = settings.name || (LS.get("syncuid", "") === "admin" ? "Martin January" : "The administrator");
+  return `Hi ${first}, ${sender} has invited you to Tapeza Field, the phone app for checking exploration targets in the field.\n\n` +
+    `1. Open this link on your phone: ${link}\n2. Confirm your phone number or email when it asks.\n` +
+    `3. Add it to your home screen – iPhone: Safari › Share › Add to Home Screen. Android: Chrome › ⋮ › Install app.\n\n` +
+    `Your projects appear once they are assigned to you. You can also start a field project and send the data back.\nIf the app asks for a passcode: ${pw}\n\nKeep this message private – it is your key to the app.`;
+}
+function canInvite() { return LS.get("syncuid", "") === "admin" && !!inboxCfg(); }
+function openInvite() {
+  if (!canInvite()) { shareAppLink(); return; }
+  openSheet(`<h2 style="margin:0 0 6px">Invite someone</h2>
+    <p class="mute" style="margin-top:0">They get the app link with their own passcode and confirm their phone number or email. Give a phone number, an email, or both.</p>
+    <label class="f" for="iv-n">Name</label><input id="iv-n" autocomplete="off">
+    <label class="f" for="iv-p">Phone number</label><input id="iv-p" inputmode="tel" placeholder="for WhatsApp or SMS">
+    <label class="f" for="iv-e">Email</label><input id="iv-e" inputmode="email" placeholder="name@example.com">
+    <button class="btn pri" id="iv-go" style="width:100%;margin-top:12px">Create invitation</button>
+    <p class="mute" style="font-size:13px">Your laptop finishes the invitation the next time Tapeza's start screen opens (or Get field data). You then choose their projects there.</p>`);
+  $("#iv-go").onclick = async () => {
+    const name = $("#iv-n").value.trim(), phone = normPhone($("#iv-p").value), email = normEmail($("#iv-e").value);
+    if (!name) return toast("Type their name"); if (!phone && !email) return toast("Give a phone number or an email");
+    const c = inboxCfg(), pw = makePasscode(); $("#iv-go").disabled = true; $("#iv-go").textContent = "Sending to your laptop…";
+    try {
+      const body = new TextEncoder().encode(JSON.stringify({cmd: "invite", name, phone, email, pw, at: nowStamp()}));
+      const locked = await lockForLaptop(body, c.key);
+      const path = `inbox/${c.uid}/cmd_${nowStamp().replace(/\D/g, "").slice(0, 14)}_${uid()}.tpz`;
+      const r = await fetch(`https://api.github.com/repos/${c.repo}/contents/${path}`, {method: "PUT",
+        headers: {"Authorization": "Bearer " + c.token, "Accept": "application/vnd.github+json"}, body: JSON.stringify({message: "Invitation", content: b64(locked)})});
+      if (!r.ok) throw new Error(`the inbox refused it (${r.status})`);
+      sendInvite(name, phone, email, inviteText(name, pw));
+    } catch (e) { toast("Not sent: " + e.message); $("#iv-go").disabled = false; $("#iv-go").textContent = "Create invitation"; }
+  };
+}
+function sendInvite(name, phone, email, txt) {
+  const q = encodeURIComponent(txt);
+  openSheet(`<h2 style="margin:0 0 6px">Send the invitation to ${esc(name)}</h2>
+    <div class="list">
+      ${phone ? `<a class="opt" href="https://wa.me/${phone}?text=${q}" target="_blank" rel="noopener"><span class="ic">💬</span><b>WhatsApp</b></a>
+      <a class="opt" href="sms:+${phone}?&body=${q}"><span class="ic">✉️</span><b>SMS</b></a>` : ""}
+      ${email ? `<a class="opt" href="mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent("Your invitation to Tapeza Field")}&body=${q}"><span class="ic">📧</span><b>Email</b></a>` : ""}
+      <button class="opt" id="iv-share" style="width:100%;border:0;background:none;font:inherit;color:inherit;text-align:left"><span class="ic">📤</span><b>Another app…</b></button>
+      <button class="opt" id="iv-copy" style="width:100%;border:0;background:none;font:inherit;color:inherit;text-align:left"><span class="ic">📋</span><b>Copy the message</b></button></div>
+    <p class="mute" style="font-size:13px">Then choose their projects on the laptop: Phone users and projects › tick › Apply changes.</p>`);
+  $("#iv-share").onclick = async () => { try { await navigator.share({title: "Tapeza Field invitation", text: txt}); } catch (e) {} };
+  $("#iv-copy").onclick = async () => { try { await navigator.clipboard.writeText(txt); toast("Copied"); } catch (e) { prompt("Copy this:", txt); } };
+}
+function shareAppLink() {
+  const txt = `Tapeza Field – the phone app for checking exploration targets: ${location.origin + location.pathname}\nOpen it, tap "Ask for access (new user)" and send the request to the administrator.`;
+  if (navigator.share) navigator.share({title: "Tapeza Field", text: txt}).catch(() => {}); else navigator.clipboard.writeText(txt).then(() => toast("Link copied"));
+}
+
+// ---- reports the administrator sent with a project (locked with the project's key)
+const listEntry = P => { const L = SYNC.list || LS.get("synclist", []); return P && P.remote ? L.find(r => r.id === P.remote.id) : null; };
+async function reportCache() { return await caches.open("tapeza-reports-v1"); }
+async function getReports(rp) {
+  const cache = await reportCache(), tag = `tpz-reports/${rp.code}/${(rp.reports_at || "").replace(/\D/g, "")}/`;
+  const have = await Promise.all(rp.reports.map(r => cache.match(tag + r.name)));
+  if (have.every(Boolean)) return Object.fromEntries(await Promise.all(rp.reports.map(async (r, i) => [r.name, await have[i].blob()])));
+  if (!navigator.onLine) throw new Error("no signal – the reports download once, then open offline");
+  const b = await fetchTPZ(rp.code + "-r.tpz"); if (!b) throw new Error("the reports are not on the site any more – check for projects");
+  const zip = await JSZip.loadAsync(await unlockKey(b, rp.key)), out = {};
+  for (const k of (await cache.keys())) if (k.url.includes(`tpz-reports/${rp.code}/`)) await cache.delete(k);
+  for (const r of rp.reports) { const f = zip.file(r.name); if (!f) continue;
+    const type = r.name.endsWith(".pdf") ? "application/pdf" : r.name.endsWith(".png") ? "image/png" : "text/html";
+    out[r.name] = new Blob([await f.async("uint8array")], {type}); await cache.put(tag + r.name, new Response(out[r.name], {headers: {"Content-Type": type}})); }
+  return out;
+}
+async function openReports(rp) {
+  rp = rp || listEntry(S.proj);
+  if (!rp || !(rp.reports || []).length) { openSheet(`<h2 style="margin:0 0 6px">Reports</h2><p class="mute">The administrator has not sent reports for ${esc(S.proj ? S.proj.name : "this project")} yet. They arrive after a run, or when sent from the laptop.</p>`); return; }
+  openSheet(`<h2 style="margin:0 0 4px">Reports – ${esc(rp.title)}</h2><p class="mute" style="margin-top:0">Sent ${esc((rp.reports_at || "").replace("T", " "))}. Downloaded once, then they open without signal.</p>
+    <div class="list" id="replist">${rp.reports.map(r => `<div class="it"><div class="pill" style="background:#1F3864">${r.name.endsWith(".html") ? "🗺" : "📄"}</div>
+      <div class="grow"><b>${esc(r.title)}</b><div class="mute" style="font-size:13px">${(r.bytes / 1e6).toFixed(1)} MB · made ${esc((r.made || "").replace("T", " "))}</div></div>
+      <button class="btn sm pri" data-ropen="${esc(r.name)}">Open</button><button class="btn sm" data-rshare="${esc(r.name)}" aria-label="Share">📤</button></div>`).join("")}</div>
+    <p class="mute" id="repmsg" style="font-size:13px"></p>`);
+  const go = async (name, share) => { $("#repmsg").textContent = "Getting the reports…";
+    try { const all = await getReports(rp), b = all[name]; if (!b) throw new Error("not in the download");
+      $("#repmsg").textContent = "";
+      if (share && navigator.canShare && navigator.canShare({files: [new File([b], name, {type: b.type})]})) await navigator.share({files: [new File([b], name, {type: b.type})], title: name});
+      else { const u = URL.createObjectURL(b), a = document.createElement("a"); a.href = u; a.target = "_blank"; a.rel = "noopener";
+        if (share) a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 120000); }
+    } catch (e) { if (e.name !== "AbortError") $("#repmsg").textContent = "Could not open: " + e.message; } };
+  $$("#replist [data-ropen]").forEach(b => b.onclick = () => go(b.dataset.ropen, false));
+  $$("#replist [data-rshare]").forEach(b => b.onclick = () => go(b.dataset.rshare, true));
+}
+
+// ---- first enrolment: a welcome on how the app works (shown once, and kept in the chat with the administrator)
+const WELCOME = [
+  ["🗺 Map", "Your assigned projects, the claim and the targets, coloured by priority. Tap the title bar to switch project; Layers adds geology maps and satellite images."],
+  ["🎯 Targets", "The list of targets, best first. Tap one to walk to it: the arrow and distance guide you, and it works without signal."],
+  ["✏️ Record", "At a target, tap Record here: say what you found (status first), add photos, minerals seen and structural readings. Identify a mineral helps name what you see."],
+  ["📤 Sending back", "What you record goes to the administrator by itself whenever you have signal. Nothing is lost offline."],
+  ["🧭 Field projects", "No project yet? Start a field project, walk the ground and send it back – the administrator runs Tapeza on it."],
+  ["📄 Reports", "When the administrator sends a project's reports, open them from the Reports button on the map. They open offline after the first download."],
+  ["💬 Messages", "Use the 💬 button for questions, queries and requests – to the administrator, or to the team on the same project."],
+  ["🧭 Route plan", "Targets › Plan the shortest route: the order that covers the unchecked targets in the least walking (Priority 1 first if you like), with distance and time. Start, and the map guides you stop by stop."],
+  ["📡 Geophysics survey", "More › Geophysics survey lines lists every line with its start and end coordinates and its direction (true and magnetic). Walk: the arrow takes you station by station along the line; tap Done ✓ at each one."],
+  ["📏 Ruler", "The ruler button on the map measures distance, direction and area by tapping the map or by walking with GPS, and has a millimetre ruler on the screen for samples."],
+  ["🚙 Getting there", "Ask the 💬 assistant for directions with 📍 on: it gives a road route to the claim (or a target) and draws it on the map. As you come within 3 km, the nearest target to check appears at the top of the map – tap Go."],
+  ["🤖 Tapeza Assistant", "Questions about the project – a target's position, its drill holes, what was found there, which targets come first, progress, the reports – are answered at once by the Tapeza Assistant, from the project's own data, with the source. Anything else, and every request, goes to the administrator."]];
+function welcome(idx) {
+  const me = idx.uid, first = (idx.user || "").split(" ")[0];
+  LS.set("welcomed", nowStamp());
+  const txt = `Welcome to Tapeza Field${first ? ", " + first : ""}!\n\n` + WELCOME.map(([a, b]) => `${a} – ${b}`).join("\n\n") +
+    "\n\nAny problem, reply here. – Martin January, administrator";
+  const d = chatStore("u-" + me); d.msgs["00000000000000_welcome.tpz"] = {from: "admin", name: "Martin January (administrator)", text: txt, kind: "message", at: nowStamp()};
+  LS.set("chat_u-" + me, d); chatBadge();
+  openSheet(`<h2 style="margin:0 0 4px">Welcome${first ? ", " + esc(first) : ""} 👋</h2>
+    <p class="mute" style="margin-top:0">You are enrolled on Tapeza Field. Here is how it works:</p>
+    <div class="list">${WELCOME.map(([a, b]) => `<div class="it" style="align-items:flex-start"><div class="grow"><b>${a}</b><div class="mute" style="font-size:13.5px">${b}</div></div></div>`).join("")}</div>
+    <button class="btn pri" id="wl-ok" style="width:100%;margin-top:12px">Start</button>
+    <p class="mute" style="font-size:12.5px">This guide is kept in 💬 Messages › Administrator, and under More › Help.</p>`);
+  $("#wl-ok").onclick = () => closeSheet();
+}
+
+// ---- messages: project team chats and a direct line to the administrator, through the inbox repository
+const CHAT = {busy: false, open: null, t: null};
+const KIND_COL = {query: "#1F6FB2", request: "#B5651D"};
+function chatThreads() {
+  const c = inboxCfg(); if (!c) return [];
+  const me = LS.get("syncuid", ""), L = SYNC.list || LS.get("synclist", []), T = [];
+  L.filter(rp => rp.key && rp.code).forEach(rp => T.push({id: "p-" + rp.code, title: rp.title, sub: "Project team: " + (["the administrator", ...(rp.team || [])].join(", ")), key: rp.key, icon: "👥"}));
+  if (me === "admin") LS.get("dm", []).forEach(d => T.push({id: "u-" + d.uid, title: d.name, sub: "Just you and " + d.name, key: d.key, icon: "👤"}));
+  else T.unshift({id: "u-" + me, title: "Administrator", sub: "Just you and the administrator", key: c.key, icon: "🛡"});
+  return T;
+}
+const chatStore = id => LS.get("chat_" + id, {msgs: {}, read: ""});
+const chatUnread = id => { const d = chatStore(id), me = LS.get("syncuid", ""); return Object.entries(d.msgs).filter(([k, m]) => k > d.read && m.from !== me).length; };
+async function ghJSON(c, path) {
+  const r = await fetch(`https://api.github.com/repos/${c.repo}/${path}`, {cache: "no-store", headers: {"Authorization": "Bearer " + c.token, "Accept": "application/vnd.github+json"}});
+  if (r.status === 404 || r.status === 409) return null; if (!r.ok) throw new Error("the message box answered " + r.status); return await r.json();
+}
+async function pollChat(manual) {
+  const c = inboxCfg(); if (!c || CHAT.busy || !navigator.onLine) return; CHAT.busy = true;
+  try {
+    const T = chatThreads(), want = new Map(T.map(t => [t.id, t]));
+    const tree = await ghJSON(c, "git/trees/HEAD?recursive=1"); if (!tree) return;
+    for (const e of tree.tree || []) {
+      const m = e.path.match(/^chat\/([^/]+)\/([^/]+\.tpz)$/); if (!m || !want.has(m[1])) continue;
+      const d = chatStore(m[1]); if (d.msgs[m[2]]) continue;
+      try { const j = await ghJSON(c, "contents/" + e.path); const raw = unb64(j.content.replace(/\s/g, ""));
+        d.msgs[m[2]] = JSON.parse(new TextDecoder().decode(await unlockKey(raw.buffer, want.get(m[1]).key)));
+      } catch (er) { d.msgs[m[2]] = {from: "?", name: "?", text: "(could not be opened – locked with an older key)", at: ""}; }
+      LS.set("chat_" + m[1], d);
+    }
+  } catch (e) { if (manual) toast("Messages: " + e.message); }
+  finally { CHAT.busy = false; chatBadge(); if (CHAT.open) drawChat(); else if ($("#chatlist")) drawChatList(); }
+}
+function chatBadge() { const n = chatThreads().reduce((a, t) => a + chatUnread(t.id), 0), b = $("#b-msg"); if (!b) return;
+  b.style.display = inboxCfg() ? "" : "none"; $("#msgn").textContent = n || ""; $("#msgn").style.display = n ? "" : "none";
+  if (n > (CHAT.last || 0) && CHAT.last != null) toast(`💬 ${n} new message${n > 1 ? "s" : ""}`); CHAT.last = n; }
+function openChats() {
+  if (!inboxCfg()) { openSheet('<h2>Messages</h2><p class="mute">Messages work once the administrator has given this phone access to projects.</p>'); return; }
+  CHAT.open = null; openSheet(`<h2 style="margin:0 0 6px">Messages</h2><div class="list" id="chatlist"></div>`); drawChatList(); pollChat(true);
+}
+function drawChatList() {
+  const el = $("#chatlist"); if (!el) return; const T = chatThreads();
+  el.innerHTML = T.map(t => { const d = chatStore(t.id), last = Object.keys(d.msgs).sort().pop(), lm = last ? d.msgs[last] : null, u = chatUnread(t.id);
+    return `<div class="it" data-chat="${esc(t.id)}" role="button"><div class="pill" style="background:${u ? "#C0392B" : "#1F3864"}">${t.icon}</div>
+    <div class="grow"><b>${esc(t.title)}</b>${u ? ` <span style="color:#C0392B;font-weight:700">· ${u} new</span>` : ""}<div class="mute" style="font-size:13px">${lm ? esc((lm.name || "") + ": " + (lm.text || "").slice(0, 60)) : esc(t.sub)}</div></div></div>`; }).join("")
+    || '<p class="mute">No conversations yet – they appear once projects are assigned to you.</p>';
+  $$("#chatlist [data-chat]").forEach(r => r.onclick = () => openChat(T.find(t => t.id === r.dataset.chat)));
+}
+function openChat(t) {
+  CHAT.open = t;
+  openSheet(`<h2 style="margin:0 0 2px">${t.icon} ${esc(t.title)}</h2><p class="mute" style="margin:0 0 8px;font-size:13px">${esc(t.sub)}</p>
+    <div id="chatv" style="max-height:52vh;overflow:auto;padding:4px 0"></div>
+    <div class="chips" id="chatkind" style="margin:8px 0 6px">${["message", "query", "request"].map((k, i) => `<label><input type="radio" name="ck" value="${k}" ${i ? "" : "checked"}><span>${k[0].toUpperCase() + k.slice(1)}</span></label>`).join("")}</div>
+    <div style="display:flex;gap:8px"><button class="btn" id="chatpos" aria-pressed="false" title="Send my position with the message" style="padding:0 10px">📍</button><textarea id="chatin" rows="2" style="flex:1" placeholder="Type a message"></textarea><button class="btn pri" id="chatgo">Send</button></div>
+    <p class="mute" id="chatposmsg" style="font-size:12.5px;margin:4px 0 0;display:none">Your position goes with this message (for directions).</p>
+    <p style="margin:8px 0 0"><a href="#" id="chatback">‹ All conversations</a></p>`);
+  $("#chatback").onclick = e => { e.preventDefault(); openChats(); };
+  $("#chatgo").onclick = () => sendChat(t);
+  $("#chatpos").onclick = () => { const on = $("#chatpos").getAttribute("aria-pressed") !== "true";
+    if (on) { startGPS(); if (!S.me) toast("Waiting for GPS – it is added once there is a fix"); }
+    $("#chatpos").setAttribute("aria-pressed", on); $("#chatpos").style.background = on ? "#1F3864" : ""; $("#chatposmsg").style.display = on ? "" : "none"; };
+  if (/direction|route|road|get to|get there|way to/i.test($("#chatin").value)) $("#chatpos").click();
+  drawChat(); clearInterval(CHAT.t); CHAT.t = setInterval(() => { if (!sheet.classList.contains("on") || CHAT.open !== t) { clearInterval(CHAT.t); CHAT.open = null; return; } pollChat(false); }, 20000);
+}
+function drawChat() {
+  const t = CHAT.open, el = $("#chatv"); if (!t || !el) return;
+  const d = chatStore(t.id), me = LS.get("syncuid", ""), keys = Object.keys(d.msgs).sort();
+  el.innerHTML = keys.map(k => { const m = d.msgs[k], mine = m.from === me;
+    return `<div style="display:flex;justify-content:${mine ? "flex-end" : "flex-start"};margin:6px 0"><div style="max-width:82%;background:${mine ? "#E6EEF8" : m.from === "assistant" ? "#EAF5EE" : "#F3F0E6"};border-radius:10px;padding:7px 10px">
+      <div class="mute" style="font-size:11.5px">${mine ? "You" : (m.from === "assistant" ? "🤖 " : "") + esc(m.name || "?")} · ${esc((m.at || "").replace("T", " ").slice(5, 16))}</div>
+      ${m.kind && KIND_COL[m.kind] ? `<b style="color:${KIND_COL[m.kind]};font-size:12px">${m.kind.toUpperCase()}</b> ` : ""}${linkify(esc(m.text || "")).replace(/\n/g, "<br>")}
+      ${m.pos ? '<div class="mute" style="font-size:11.5px">📍 position sent</div>' : ""}
+      ${m.route ? `<button class="btn sm pri" data-route="${esc(k)}" style="margin-top:6px">🗺 Show the route on the map</button>` : ""}</div></div>`; }).join("") || '<p class="mute">No messages yet. Ask a question or send a request.</p>';
+  el.scrollTop = el.scrollHeight;
+  $$("#chatv [data-route]").forEach(b => b.onclick = () => showRoute(d.msgs[b.dataset.route].route));
+  if (keys.length) { d.read = keys[keys.length - 1]; LS.set("chat_" + t.id, d); chatBadge(); }
+}
+async function sendChat(t) {
+  const c = inboxCfg(), txt = $("#chatin").value.trim(); if (!txt || !c) return;
+  if (!navigator.onLine) return toast("No signal – try again when online");
+  const kind = (document.querySelector('input[name="ck"]:checked') || {}).value || "message", at = nowStamp();
+  const me = LS.get("syncuid", ""), m = {from: me, name: me === "admin" ? (settings.name || "Martin January") + " (administrator)" : (LS.get("syncuser", "") || settings.name || "Field user"),
+    text: txt.slice(0, 4000), kind, at, project: t.id.startsWith("p-") ? t.title : ""};
+  if ($("#chatpos").getAttribute("aria-pressed") === "true") { if (!S.me) return toast("No GPS fix yet – wait a moment, or untick 📍");
+    m.pos = [+S.me.lat.toFixed(6), +S.me.lon.toFixed(6), Math.round(S.me.acc)]; }
+  const name = new Date().toISOString().replace(/\D/g, "").slice(0, 14) + "_" + me + "_" + uid() + ".tpz";
+  $("#chatgo").disabled = true;
+  try { const body = await lockForLaptop(new TextEncoder().encode(JSON.stringify(m)), t.key);
+    const r = await fetch(`https://api.github.com/repos/${c.repo}/contents/chat/${t.id}/${name}`, {method: "PUT",
+      headers: {"Authorization": "Bearer " + c.token, "Accept": "application/vnd.github+json"}, body: JSON.stringify({message: "Message", content: b64(body)})});
+    if (!r.ok) throw new Error("not accepted (" + r.status + ")");
+    const d = chatStore(t.id); d.msgs[name] = m; LS.set("chat_" + t.id, d); $("#chatin").value = ""; drawChat();
+  } catch (e) { toast("Not sent: " + e.message); } finally { $("#chatgo").disabled = false; }
+}
+$("#b-msg").onclick = openChats;
+function linkify(h) { return h.replace(/(https:\/\/[^\s<]+)/g, u => `<a href="${u}" target="_blank" rel="noopener">${u.includes("google.com/maps") ? "Open in Google Maps" : u}</a>`); }
+let routeLayer = null;
+function showRoute(g) {
+  if (!g || !g.coordinates) return; if (routeLayer) map.removeLayer(routeLayer);
+  const end = g.coordinates[g.coordinates.length - 1];
+  routeLayer = L.featureGroup([L.polyline(g.coordinates.map(c => [c[1], c[0]]), {color: "#1E88E5", weight: 5, opacity: 0.85}),
+    L.circleMarker([end[1], end[0]], {radius: 7, color: "#fff", weight: 2, fillColor: "#1E88E5", fillOpacity: 1})]).addTo(map);
+  CHAT.open = null; closeSheet(); show("map"); map.fitBounds(routeLayer.getBounds().pad(0.1)); startGPS(); S.follow = false;
+  toast("Route shown in blue. Near the claim, the nearest target to check appears at the top.", 5000);
+}
+$("#b-guide").onclick = () => openSheet(`<h2 style="margin:0 0 8px">How the app works</h2><div class="list">${WELCOME.map(([a, b]) => `<div class="it" style="align-items:flex-start"><div class="grow"><b>${a}</b><div class="mute" style="font-size:13.5px">${b}</div></div></div>`).join("")}</div>`);
+setInterval(() => { if (navigator.onLine && document.visibilityState === "visible" && !CHAT.open) pollChat(false); }, 120000);
+setTimeout(() => { chatBadge(); pollChat(false); }, 2500);
+
 // ---- people who asked for access from this phone: the phone keeps its own key; the administrator approves it on the laptop
 const unb64 = t => Uint8Array.from(atob(t), c => c.charCodeAt(0));
 async function sha256hex(u8) { return [...new Uint8Array(await crypto.subtle.digest("SHA-256", u8))].map(x => x.toString(16).padStart(2, "0")).join(""); }
@@ -981,7 +1663,7 @@ async function checkDevice(manual) {
   finally { SYNC.busy = false; renderSync(); }
 }
 function requestText(dev) {
-  const j = {v: 1, n: dev.name, c: dev.contact, k: dev.pub, t: dev.asked};
+  const j = {v: 1, n: dev.name, c: dev.contact, p: dev.phone || "", e: dev.email || "", k: dev.pub, t: dev.asked};
   const t = btoa(unescape(encodeURIComponent(JSON.stringify(j)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   return `Tapeza Field: ${dev.name} asks for access` + (dev.contact ? ` (${dev.contact})` : "") + `. Request code ${dev.code}.\n` +
     `Administrator: in Tapeza on the laptop open Field › Phones › Phone users and projects › Approve an access request, and paste this whole message.\n\nTAPEZA-REQUEST:${t}`;
@@ -1008,16 +1690,20 @@ function askAccess() {
   openSheet(`<h2 style="margin:0 0 8px">Ask for access</h2>
     <p class="mute" style="margin-top:0">The administrator approves you on the laptop and chooses which projects you see. No passphrase needed: this phone gets its own key.</p>
     <label class="f" for="ar-name">Your name</label><input id="ar-name" value="${esc(settings.name || "")}" placeholder="e.g. Tich Mukhuhlani" autocomplete="name">
-    <label class="f" for="ar-contact">Phone number or email</label><input id="ar-contact" placeholder="so the administrator knows it is you" autocomplete="tel">
+    <label class="f" for="ar-phone">Phone number</label><input id="ar-phone" inputmode="tel" placeholder="e.g. 0772 123 456" autocomplete="tel">
+    <label class="f" for="ar-email">Email</label><input id="ar-email" inputmode="email" placeholder="name@example.com" autocomplete="email">
+    <p class="mute" style="font-size:12.5px;margin:4px 0 0">Give a phone number, an email, or both.</p>
     <button class="btn pri" id="ar-go" style="width:100%;margin-top:12px">Send request to the administrator</button>
     <p class="mute" style="font-size:13px">You choose how to send it (WhatsApp, SMS, email). Your projects appear here once approved.</p>`);
   $("#ar-go").onclick = async () => {
-    const name = $("#ar-name").value.trim(), contact = $("#ar-contact").value.trim();
+    const name = $("#ar-name").value.trim(), phone = normPhone($("#ar-phone").value), email = normEmail($("#ar-email").value);
+    if (!phone && !email) { toast("Give a phone number or an email"); return; }
+    const contact = [phone && "+" + phone, email].filter(Boolean).join(" · ");
     if (name.length < 2) { toast("Type your name"); return; }
     try {
       const kp = await crypto.subtle.generateKey({name: "ECDH", namedCurve: "P-256"}, true, ["deriveBits"]);
       const pub = b64(new Uint8Array(await crypto.subtle.exportKey("raw", kp.publicKey)));
-      const d = {name, contact, pub, jwk: await crypto.subtle.exportKey("jwk", kp.privateKey), asked: nowStamp(), file: await devFile(pub), code: await devCode(pub)};
+      const d = {name, contact, phone, email, pub, jwk: await crypto.subtle.exportKey("jwk", kp.privateKey), asked: nowStamp(), file: await devFile(pub), code: await devCode(pub)};
       LS.set("devreq", d); LS.set("syncpw", ""); LS.set("synccode", "");
       if (!settings.name) { settings.name = name; saveSettings(); }
       closeSheet(); renderSync(); await shareRequest(); askAccess(); checkDevice(false);
@@ -1026,10 +1712,13 @@ function askAccess() {
 }
 setInterval(() => { const d = LS.get("devreq", null); if (d && !d.approved && navigator.onLine && document.visibilityState === "visible") checkDevice(false); }, 60000);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && navigator.onLine) checkProjects(false); });
+setInterval(() => { const j = LS.get("join", null); if (j && !j.ok && navigator.onLine && document.visibilityState === "visible") checkProjects(false); }, 60000);
 
 // load every project on the list by itself: on by default for the administrator's phone, a switch for everyone
 function autoLoad(idx) { const v = LS.get("autoload", null); return v === null ? (idx && idx.uid || "admin") === "admin" : !!v; }
 async function useList(idx) {
+    if (!LS.get("welcomed", "") && (idx.uid || "admin") !== "admin") setTimeout(() => welcome(idx), 900);
+    LS.set("dm", idx.dm || []); setTimeout(() => pollChat(false), 1500);
     LS.set("syncuid", idx.uid || "admin");
     LS.set("syncuser", idx.user || "");
     LS.set("inbox", idx.inbox ? Object.assign({uid: idx.uid || "admin"}, idx.inbox) : null); renderUp();
@@ -1215,8 +1904,12 @@ async function renderSync() {
     const st = !lp ? "new" : (lp.remote && lp.remote.updated === rp.updated && lp.remote.code === rp.code ? "on phone" : "update");
     return `<div class="it"><div class="pill" style="background:${st === "new" ? "#E0B43C" : st === "update" ? "#F28C28" : "#1B7F4B"}">${esc((rp.title || "P")[0])}</div>
     <div class="grow"><b>${esc(rp.title)}</b><div class="mute" style="font-size:13px">${esc(rp.deposit || "")} · ${rp.targets ?? "?"} targets${rp.p1 != null ? " · " + rp.p1 + " P1" : ""} · sent ${esc((rp.updated || "").replace("T", " "))}</div></div>
-    ${st === "on phone" ? '<span class="mute" style="font-size:13px">on phone</span>' : `<button class="btn sm pri" data-rload="${esc(rp.id)}">${st === "new" ? "Load" : "Update"}</button>`}</div>`; }).join("") || '<p class="mute">No projects assigned to you yet.</p>';
+    ${(rp.reports || []).length ? `<button class="btn sm" data-rrep="${esc(rp.id)}">📄 ${rp.reports.length}</button>` : ""}
+    ${st === "on phone" ? '<span class="mute" style="font-size:13px">on phone</span>' : `<button class="btn sm pri" data-rload="${esc(rp.id)}">${st === "new" ? "Load" : "Update"}</button>`}</div>`; }).join("") || '<p class="mute">No projects assigned to you yet. You can still <a href="#" id="rp-field">start a field project</a> – what you record goes back to the administrator, who runs Tapeza on it.</p>';
+  const rf = $("#rp-field"); if (rf) rf.onclick = e => { e.preventDefault(); newFieldProject(); };
+  $("#b-invite").style.display = canInvite() ? "" : "none";
   if (gone.length) el.innerHTML += `<p class="mute" style="font-size:13px">No longer shared with you (kept on this phone until you remove it under On this phone): ${gone.map(p => esc(p.name)).join(", ")}</p>`;
+  $$("#rplist [data-rrep]").forEach(b => b.onclick = () => openReports(list.find(x => x.id === b.dataset.rrep)));
   $$("#rplist [data-rload]").forEach(b => b.onclick = async () => { b.disabled = true; b.textContent = "…";
     try { await loadRemote(list.find(x => x.id === b.dataset.rload), false); } catch (e) { toast("Could not load: " + e.message); b.disabled = false; b.textContent = "Load"; } });
 }
@@ -1227,6 +1920,9 @@ $("#b-syncpw").onclick = () => { const dv = LS.get("devreq", null);
   if (dv && !confirm(dv.approved ? `This phone is signed in as ${dv.name}. Sign out? You would have to ask for access again.` : "Cancel your access request?")) return;
   LS.set("devreq", null); LS.set("syncpw", ""); LS.set("synccode", ""); LS.set("synclist", []); LS.set("inbox", null); SYNC.list = null; renderSync(); checkProjects(true); };
 $("#b-ask").onclick = askAccess;
+$("#b-invite").onclick = openInvite;
+$("#b-reports").onclick = () => openReports();
+$("#b-shareapp").onclick = shareAppLink;
 $("#w-ask").onclick = () => { show("send"); askAccess(); };
 window.addEventListener("online", () => checkProjects(false));
 $("#pkg").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) importPackage(f); };
@@ -1278,24 +1974,26 @@ async function buildZip(P = S.proj, R = S.records) {
   const checks = R.filter(r => r.kind === "check").map(r => { const [x, y] = U(r); return {id: r.id, target_id: r.target, status: r.status, rock: r.rock,
     alteration: (r.alt || []).join("; "), quartz_vein_pct: r.vein ?? "", sulphide_pct: r.sul ?? "", old_workings: r.oldwork ? "yes" : "", outcrop: r.outcrop ? "yes" : "",
     assay: r.assay ?? "", easting: x?.toFixed(1) ?? "", northing: y?.toFixed(1) ?? "", latitude: r.lat?.toFixed(7) ?? "", longitude: r.lon?.toFixed(7) ?? "",
-    gps_accuracy_m: r.acc ? Math.round(r.acc) : "", notes: r.notes, photos: (r.photos || []).map(p => `photos/${p}.jpg`).join("; "), by: r.by, date: r.time}; });
+    gps_accuracy_m: r.acc ? Math.round(r.acc) : "", notes: r.notes, minerals: minTxt(r), photos: (r.photos || []).map(p => `photos/${p}.jpg`).join("; "), by: r.by, date: r.time}; });
   z.file("field/Target_checks.csv", toCSV(Object.keys(checks[0] || {id: 0, target_id: 0, status: 0}), checks));
   const meas = R.filter(r => r.kind === "measure").map(r => { const [x, y] = U(r); return {id: r.id, target_id: r.target, type: r.mtype, strike: r.strike, dip: r.dip,
     dip_direction: r.ddir ?? "", easting: x?.toFixed(1), northing: y?.toFixed(1), latitude: r.lat?.toFixed(7), longitude: r.lon?.toFixed(7), notes: r.notes, by: r.by, date: r.time}; });
+  const SV = LS.get("svy_" + P.id, {});
+  if (Object.keys(SV).length) z.file("field/Survey_stations.csv", toCSV(["station", "line", "status", "latitude", "longitude", "accuracy_m", "note", "by", "date"],
+    Object.entries(SV).map(([k, v]) => [k, v.line, v.status, v.lat, v.lon, v.acc, v.note || "", settings.name || "", v.t])));
   z.file("field/Measurements.csv", toCSV(["id", "target_id", "type", "strike", "dip", "dip_direction", "easting", "northing", "latitude", "longitude", "notes", "by", "date"], meas));
   // strike and dip per target for the drill design: veins, shears and contacts before foliation
   const di = [];
   const byT = {}; R.filter(r => r.kind === "measure" && r.target).forEach(r => (byT[r.target] = byT[r.target] || []).push(r));
   Object.entries(byT).forEach(([t, ms]) => { const pref = ms.filter(m => ["Vein", "Shear", "Contact", "Fault"].includes(m.mtype)); const use = pref.length ? pref : ms;
-    const s = circMeanStrike(use.map(m => m.strike)), dip = use.reduce((a, m) => a + m.dip, 0) / use.length;
-    const dd = use[use.length - 1].ddir != null ? use[use.length - 1].ddir : (s + 90) % 360;
-    di.push({target_id: t, strike: s.toFixed(0), dip: dip.toFixed(0), dip_direction: Math.round(dd), source: `${use.length} field measurement(s): ${[...new Set(use.map(m => m.mtype))].join(", ")}`}); });
+    const mp = meanPlane(use);          // vector mean of poles: right for steep planes that dip both ways
+    di.push({target_id: t, strike: mp.strike, dip: mp.dip, dip_direction: mp.dd, source: `${use.length} field measurement(s): ${[...new Set(use.map(m => m.mtype))].join(", ")}; vector mean`}); });
   z.file("Design_inputs.csv", toCSV(["target_id", "strike", "dip", "dip_direction", "source"], di));
   const smp = R.filter(r => r.kind === "sample").map(r => { const [x, y] = U(r); return {sample_id: r.sid, type: r.stype, target_id: r.target, easting: x?.toFixed(1), northing: y?.toFixed(1),
     latitude: r.lat?.toFixed(7), longitude: r.lon?.toFixed(7), gps_accuracy_m: r.acc ? Math.round(r.acc) : "", elevation_m: r.alt ? Math.round(r.alt) : "",
-    from_m: r.from ?? "", to_m: r.to ?? "", weight_kg: r.wt ?? "", rock: r.rock, assay: r.assay ?? "", description: r.notes, collected_by: r.by, date: r.time,
+    from_m: r.from ?? "", to_m: r.to ?? "", weight_kg: r.wt ?? "", rock: r.rock, assay: r.assay ?? "", description: r.notes, minerals: minTxt(r), collected_by: r.by, date: r.time,
     photos: (r.photos || []).map(p => `photos/${p}.jpg`).join("; ")}; });
-  z.file("field/Samples.csv", toCSV(["sample_id", "type", "target_id", "easting", "northing", "latitude", "longitude", "gps_accuracy_m", "elevation_m", "from_m", "to_m", "weight_kg", "rock", "assay", "description", "collected_by", "date", "photos"], smp));
+  z.file("field/Samples.csv", toCSV(["sample_id", "type", "target_id", "easting", "northing", "latitude", "longitude", "gps_accuracy_m", "elevation_m", "from_m", "to_m", "weight_kg", "rock", "assay", "description", "minerals", "collected_by", "date", "photos"], smp));
   // workings and pegs for the drill design checks (same columns the drill design report reads)
   const ex = R.filter(r => ["working", "peg"].includes(r.kind)).map(r => { const [x, y] = U(r);
     const type = r.kind === "working" ? (r.wtype === "Drill hole (as found)" ? "hole" : "working: " + r.wtype.toLowerCase()) : "peg: " + r.ptype.toLowerCase().replace(/drill /g, "").replace(/\bholes?\b/g, "");
@@ -1311,7 +2009,7 @@ async function buildZip(P = S.proj, R = S.records) {
   z.file("edits/Phone_lines_areas.geojson", JSON.stringify({type: "FeatureCollection", name: "Field mapping (lines and areas)", features: shapes}, null, 1));
   const feats = R.filter(r => r.lat != null && r.kind !== "line" && r.kind !== "area").map(r => ({type: "Feature", geometry: {type: "Point", coordinates: [+r.lon.toFixed(7), +r.lat.toFixed(7)]},
     properties: {name: r.label || KIND[r.kind][0], type: KIND[r.kind][0], target: r.target || "", status: r.status || "", sample: r.sid || "",
-      detail: r.mtype ? `${r.mtype} ${r.strike}/${r.dip}` : (r.wtype || r.ptype || r.stype || ""), notes: r.notes || "", gps_m: Math.round(r.acc || 0), by: r.by || "", date: r.time}}));
+      detail: r.mtype ? `${r.mtype} ${r.strike}/${r.dip}` : (r.wtype || r.ptype || r.stype || ""), minerals: minTxt(r), notes: r.notes || "", gps_m: Math.round(r.acc || 0), by: r.by || "", date: r.time}}));
   z.file("edits/Phone_field_points.geojson", JSON.stringify({type: "FeatureCollection", name: "Phone field points", features: feats}, null, 1));
   let nph = 0; const prow = [];
   for (const r of R) for (const p of r.photos || []) { const ph = await DB.get("photos", p); if (!ph) continue;
@@ -1321,6 +2019,9 @@ async function buildZip(P = S.proj, R = S.records) {
       status: r.status || "", easting: xy[0] != null ? xy[0].toFixed(1) : "", northing: xy[1] != null ? xy[1].toFixed(1) : "",
       latitude: lat != null ? (+lat).toFixed(7) : "", longitude: lon != null ? (+lon).toFixed(7) : "", gps_m: ph.acc ?? Math.round(r.acc || 0),
       facing_deg: ph.heading ?? "", taken: ph.time || r.time, notes: r.notes || ""}); }
+  const mex = await mineralExportRows();
+  if (mex.length) z.file("field/Mineral_examples.json", JSON.stringify({app: "Tapeza Field", version: VERSION, examples: mex.map(e => Object.assign({}, e, {photo: e.photo ? `photos/${e.photo}.jpg` : ""}))}));
+  for (const e of mex) if (e.photo && !z.file(`field/photos/${e.photo}.jpg`)) { const ph = await DB.get("photos", e.photo); if (ph) z.file(`field/photos/${e.photo}.jpg`, ph.blob); }
   z.file("field/Photos.csv", toCSV(["file", "record", "kind", "target", "status", "easting", "northing", "latitude", "longitude", "gps_m", "facing_deg", "taken", "notes"], prow));
   z.file("tapeza_field.json", JSON.stringify({app: "Tapeza Field", version: VERSION, project: P.name, project_id: P.id, field_only: !!P.field_only, utm_zone: zone, south,
     exported: nowStamp(), by: settings.name, counts: {checks: checks.length, samples: smp.length, measurements: meas.length, workings_pegs: ex.length, photos: nph}}, null, 1));
@@ -1398,4 +2099,296 @@ $("#stlegend").innerHTML = STATUS.map(s => `<div class="it"><div class="pill" st
   renderSync(); setTimeout(() => checkProjects(false), 1500);
   window.TF = {checkProjects, unlockTPZ, S, DB, ll2utm, utm2ll, buildZip, importPackage, openForm, setProject};
 })();
+
+// Tapeza Field – mineral identification that keeps learning. © 2026 Martin January.
+// 1. A built-in key of minerals that matter in Zimbabwean exploration, scored on field tests.
+// 2. What you confirm becomes an example: the key learns local appearances (property likelihoods) and what is common here.
+// 3. Photos: an on-device image model (MobileNetV2) turns a photo into a fingerprint; new photos are compared with
+//    every confirmed example (yours, and those shared by the laptop from other phones). Nothing leaves the phone.
+
+// colour keys, streak keys, lustre keys used below
+const MCOL = {gold: "Gold-yellow", brass: "Brassy / pale yellow", bronze: "Bronze", silver: "Silver-white", steel: "Steel / lead grey",
+  black: "Black", white: "White", clear: "Colourless", grey: "Grey", green: "Green", dkgreen: "Dark green", blue: "Blue", red: "Red",
+  redbrown: "Red-brown", brown: "Brown", yellow: "Yellow / ochre", pink: "Pink", purple: "Purple / lilac", copper: "Copper-red", irid: "Rainbow tarnish"};
+const MSTR = {none: "White / none", black: "Black", grey: "Grey", gblack: "Greenish-black", redbrown: "Red-brown", ybrown: "Yellow-brown",
+  brown: "Brown", green: "Green", blue: "Pale blue", red: "Scarlet / red", gold: "Gold-yellow", copper: "Copper"};
+const MLUS = {metallic: "Metallic", submetallic: "Submetallic", vitreous: "Glassy", pearly: "Pearly", silky: "Silky", greasy: "Greasy / waxy",
+  earthy: "Earthy / dull", adamantine: "Brilliant (adamantine)", resinous: "Resinous"};
+const MHAB = {cubic: "Cubes", prism: "Prisms / columns", needle: "Needles / fibres", platy: "Flakes / plates", massive: "Massive", granular: "Grains",
+  crust: "Crusts / coatings", botryoidal: "Rounded (botryoidal)", banded: "Banded", vein: "In veins"};
+// [name, colours, streak, Hmin, Hmax, lustres, magnetic 0/1/2, acid 0 none/1 fizz/2 powder only, heavy 0/1, habits, significance, confirm]
+const MINERALS = [
+ ["Gold", ["gold"], ["gold"], 2.5, 3, ["metallic"], 0, 0, 1, ["granular", "platy", "vein"], "The target metal. Visible gold usually means high grade – sample and assay.", "Soft and malleable: a pin dents it, it bends instead of breaking; does not tarnish; stays gold in shade (pyrite looks pale)."],
+ ["Pyrite", ["brass"], ["gblack", "black"], 6, 6.5, ["metallic"], 0, 0, 1, ["cubic", "granular", "massive"], "Commonest sulphide with gold; fine pyrite in sheared, altered rock is a good sign.", "Too hard to scratch with a knife; brittle; cubes with striations; sulphur smell when struck."],
+ ["Arsenopyrite", ["silver", "steel"], ["black"], 5.5, 6, ["metallic"], 0, 0, 1, ["prism", "granular"], "Key gold pathfinder in Zimbabwe's greenstone belts; often carries refractory gold.", "Silvery, wedge-shaped crystals; garlic smell when struck hard; assay for As and Au."],
+ ["Pyrrhotite", ["bronze"], ["grey", "black"], 3.5, 4.5, ["metallic"], 1, 0, 1, ["massive", "granular"], "Common with gold in banded-iron-formation hosted deposits.", "Bronze colour, weakly magnetic, softer than pyrite (a knife scratches it)."],
+ ["Chalcopyrite", ["brass", "irid"], ["gblack"], 3.5, 4, ["metallic"], 0, 0, 0, ["massive", "granular"], "Copper ore; also occurs with gold.", "Deeper yellow than pyrite and a knife scratches it; tarnishes purple-blue."],
+ ["Galena", ["steel"], ["grey"], 2.5, 2.75, ["metallic"], 0, 0, 1, ["cubic", "granular"], "Lead (and silver); a pathfinder in some gold systems.", "Very heavy, soft, perfect cubic cleavage; bright lead-grey."],
+ ["Sphalerite", ["brown", "black", "yellow"], ["ybrown"], 3.5, 4, ["resinous", "submetallic", "adamantine"], 0, 0, 0, ["granular", "massive"], "Zinc ore.", "Resinous lustre, pale brown streak, six directions of cleavage."],
+ ["Magnetite", ["black"], ["black"], 5.5, 6.5, ["metallic", "submetallic"], 2, 0, 1, ["granular", "massive", "banded"], "Banded iron formation and mafic rocks; the source of most magnetic highs.", "Strongly attracts a magnet; black streak."],
+ ["Hematite", ["steel", "redbrown", "red"], ["redbrown"], 5, 6, ["metallic", "earthy"], 0, 0, 1, ["platy", "massive", "banded", "botryoidal"], "Banded iron formation; oxidation and iron alteration.", "Red-brown streak even when the rock looks steel-grey."],
+ ["Goethite / limonite (gossan)", ["brown", "yellow", "redbrown"], ["ybrown"], 4, 5.5, ["earthy", "submetallic"], 0, 0, 0, ["botryoidal", "massive", "crust"], "Gossan: weathered sulphides – look for boxwork and sample it; gold often stays in the gossan.", "Yellow-brown streak; boxwork holes where sulphides were."],
+ ["Jarosite", ["yellow"], ["ybrown"], 2.5, 3.5, ["earthy"], 0, 0, 0, ["crust"], "Powdery yellow from oxidised sulphides under acid conditions.", "Soft ochre-yellow powder coating; pale yellow streak."],
+ ["Scorodite", ["green", "blue"], ["none"], 3.5, 4, ["vitreous", "greasy"], 0, 0, 0, ["crust"], "Oxidised arsenopyrite – a gold pathfinder at surface.", "Green to blue-green crust on gossan; garlic smell when heated."],
+ ["Chromite", ["black"], ["brown"], 5.5, 5.5, ["submetallic"], 1, 0, 1, ["granular", "massive", "banded"], "Chromium – Great Dyke seams and serpentinites.", "Dark brown streak (magnetite's is black); weakly magnetic; in serpentinite."],
+ ["Ilmenite", ["black"], ["black"], 5, 6, ["submetallic", "metallic"], 1, 0, 1, ["granular", "platy"], "Titanium; in mafic rocks and heavy-mineral sands.", "Weakly magnetic, black streak, no cubes."],
+ ["Cassiterite", ["brown", "black"], ["none", "brown"], 6, 7, ["adamantine", "submetallic"], 0, 0, 1, ["granular", "prism"], "Tin – pegmatites and granites (e.g. Kamativi).", "Very heavy, hard, light streak despite dark colour."],
+ ["Wolframite", ["black", "brown"], ["brown", "black"], 4, 4.5, ["submetallic"], 1, 0, 1, ["platy", "prism"], "Tungsten; quartz veins near granites.", "Very heavy, one perfect cleavage, brown-black streak."],
+ ["Scheelite", ["white", "yellow"], ["none"], 4.5, 5, ["vitreous", "adamantine"], 0, 0, 1, ["granular", "vein"], "Tungsten; occurs with gold in shear zones – a useful gold pathfinder.", "Heavy for a white mineral; glows blue-white under a UV torch."],
+ ["Stibnite", ["steel"], ["grey"], 2, 2, ["metallic"], 0, 0, 1, ["needle", "platy"], "Antimony; antimony–gold veins.", "Soft (fingernail just scratches), bladed lead-grey crystals that bend."],
+ ["Molybdenite", ["steel"], ["grey"], 1, 1.5, ["metallic"], 0, 0, 0, ["platy"], "Molybdenum; granite-related veins.", "Very soft, greasy flakes; bluish-grey streak (graphite's is black)."],
+ ["Pentlandite", ["bronze", "brass"], ["brown"], 3.5, 4, ["metallic"], 0, 0, 1, ["granular", "massive"], "Nickel ore (e.g. Trojan, Shangani type deposits), usually with pyrrhotite.", "Not magnetic (the pyrrhotite next to it is); assay for Ni."],
+ ["Millerite", ["brass"], ["gblack"], 3, 3.5, ["metallic"], 0, 0, 1, ["needle"], "Nickel.", "Hair-like brassy needles."],
+ ["Bornite", ["copper", "irid"], ["grey"], 3, 3, ["metallic"], 0, 0, 1, ["massive"], "Copper ore.", "'Peacock ore': purple-blue tarnish over coppery red-brown."],
+ ["Chalcocite", ["steel", "black"], ["black", "grey"], 2.5, 3, ["metallic"], 0, 0, 1, ["massive"], "Rich copper ore (supergene).", "Sooty dark grey, soft; knife cuts it."],
+ ["Native copper", ["copper"], ["copper"], 2.5, 3, ["metallic"], 0, 0, 1, ["massive", "platy"], "Copper.", "Malleable, copper colour, green coating."],
+ ["Malachite", ["green"], ["green"], 3.5, 4, ["silky", "vitreous", "earthy"], 0, 1, 0, ["botryoidal", "crust", "banded"], "Oxidised copper – copper mineralisation below.", "Bright green, banded; fizzes in dilute acid."],
+ ["Azurite", ["blue"], ["blue"], 3.5, 4, ["vitreous", "earthy"], 0, 1, 0, ["crust", "granular"], "Oxidised copper.", "Deep blue; fizzes in acid; often with malachite."],
+ ["Chrysocolla", ["blue", "green"], ["none"], 2, 4, ["greasy", "vitreous"], 0, 0, 0, ["crust", "massive"], "Oxidised copper.", "Blue-green, sticks to the tongue, no fizz."],
+ ["Cuprite", ["red"], ["redbrown"], 3.5, 4, ["adamantine", "submetallic"], 0, 0, 1, ["granular"], "Copper.", "Deep red with brownish-red streak; often under malachite."],
+ ["Covellite", ["blue"], ["grey"], 1.5, 2, ["submetallic"], 0, 0, 0, ["platy"], "Copper.", "Indigo-blue, very soft flakes."],
+ ["Tetrahedrite", ["steel"], ["black", "brown"], 3, 4.5, ["metallic"], 0, 0, 1, ["massive", "granular"], "Copper and silver.", "Grey with no cleavage; triangular crystals."],
+ ["Cinnabar", ["red"], ["red"], 2, 2.5, ["adamantine", "earthy"], 0, 0, 1, ["granular", "crust"], "Mercury.", "Scarlet streak, very heavy. Do not heat."],
+ ["Manganese oxides", ["black"], ["black"], 2, 6, ["submetallic", "earthy"], 0, 0, 0, ["crust", "botryoidal", "massive"], "Manganese; black dendrites are only surface stains.", "Sooty black, dirties the fingers; dendrite patterns."],
+ ["Graphite", ["steel", "black"], ["black"], 1, 2, ["metallic"], 0, 0, 0, ["platy"], "Graphite; carbonaceous shear zones can trap gold.", "Greasy, marks paper, black streak."],
+ ["Columbite–tantalite", ["black"], ["brown", "black"], 6, 6.5, ["submetallic"], 0, 0, 1, ["platy", "prism"], "Tantalum and niobium – lithium pegmatites (e.g. Bikita).", "Very heavy black plates in pegmatite; dark red-brown to black streak."],
+ ["Spodumene", ["white", "grey", "green", "pink"], ["none"], 6.5, 7, ["vitreous", "pearly"], 0, 0, 0, ["prism"], "Lithium ore (e.g. Bikita, Arcadia).", "Long blades with splintery cleavage in pegmatite; hard."],
+ ["Petalite", ["white", "grey", "clear"], ["none"], 6, 6.5, ["vitreous", "pearly"], 0, 0, 0, ["massive", "platy"], "Lithium ore (Bikita).", "White, glassy, blocky cleavage; looks like quartz but cleaves."],
+ ["Lepidolite", ["purple", "pink", "grey"], ["none"], 2.5, 3, ["pearly"], 0, 0, 0, ["platy"], "Lithium mica – lithium pegmatite.", "Lilac mica flakes."],
+ ["Amblygonite", ["white", "yellow"], ["none"], 5.5, 6, ["vitreous", "greasy"], 0, 0, 0, ["massive"], "Lithium phosphate in pegmatites.", "Creamy white, good cleavage; confirm by assay."],
+ ["Beryl", ["green", "blue", "yellow", "white"], ["none"], 7.5, 8, ["vitreous"], 0, 0, 0, ["prism"], "Beryllium; emerald (e.g. Sandawana) where green and clear.", "Six-sided prisms, very hard."],
+ ["Tourmaline (schorl)", ["black"], ["none", "grey"], 7, 7.5, ["vitreous"], 0, 0, 0, ["prism", "needle"], "Boron alteration around gold veins and in pegmatites.", "Black striated prisms with a rounded triangular section; hard; no cleavage."],
+ ["Garnet", ["red", "redbrown", "brown"], ["none"], 6.5, 7.5, ["vitreous"], 0, 0, 0, ["granular"], "Metamorphic grade; skarns.", "Round 12-sided crystals, hard."],
+ ["Quartz", ["white", "clear", "grey"], ["none"], 7, 7, ["vitreous", "greasy"], 0, 0, 0, ["vein", "massive", "prism"], "Veins hosting gold – look for sulphides, iron staining and a sugary or smoky texture.", "Scratches glass, no cleavage, breaks like glass."],
+ ["Jasper / chert (BIF)", ["red", "black", "grey"], ["none", "redbrown"], 6.5, 7, ["greasy", "vitreous"], 0, 0, 0, ["banded", "massive"], "Banded iron formation – a host to gold in Zimbabwe.", "Very hard, banded with iron oxides."],
+ ["Calcite", ["white", "clear", "grey"], ["none"], 3, 3, ["vitreous"], 0, 1, 0, ["vein", "massive"], "Carbonate veins and alteration.", "Fizzes strongly in dilute acid; knife scratches it; rhomb cleavage."],
+ ["Dolomite", ["white", "pink", "grey"], ["none"], 3.5, 4, ["vitreous", "pearly"], 0, 2, 0, ["massive", "vein"], "Carbonate alteration.", "Fizzes only when scratched to powder."],
+ ["Ankerite", ["brown", "white", "yellow"], ["none"], 3.5, 4, ["vitreous"], 0, 2, 0, ["vein", "massive"], "Iron carbonate alteration – typical around greenstone gold.", "Weathers rusty brown; powder fizzes weakly."],
+ ["Siderite", ["brown", "yellow"], ["none"], 3.5, 4.5, ["vitreous", "pearly"], 0, 2, 1, ["massive", "vein"], "Iron carbonate.", "Brown, heavier than calcite, slow powder fizz."],
+ ["Magnesite", ["white"], ["none"], 3.5, 4.5, ["vitreous", "earthy"], 0, 2, 0, ["massive", "vein"], "Weathering of ultramafic rocks.", "Porcelain-white veins in serpentinite; powder fizzes in warm acid."],
+ ["Barite", ["white", "grey"], ["none"], 3, 3.5, ["vitreous", "pearly"], 0, 0, 1, ["platy", "vein"], "Barium; sometimes with base metals.", "Surprisingly heavy for a white mineral; no fizz."],
+ ["Fluorite", ["purple", "green", "clear"], ["none"], 4, 4, ["vitreous"], 0, 0, 0, ["cubic"], "Fluorine; granite-related veins.", "Cubes, octahedral cleavage; knife scratches it."],
+ ["Muscovite", ["clear", "silver"], ["none"], 2, 2.5, ["pearly"], 0, 0, 0, ["platy"], "Common mica; pegmatites and granites.", "Clear flexible sheets."],
+ ["Sericite", ["silver", "green", "white"], ["none"], 2, 2.5, ["pearly", "silky"], 0, 0, 0, ["platy"], "Fine white mica – sericite alteration around gold shear zones.", "Soapy, silvery sheen on schist; too fine to see flakes."],
+ ["Fuchsite (chrome mica)", ["green"], ["none"], 2, 2.5, ["pearly"], 0, 0, 0, ["platy"], "Chrome mica in altered ultramafic shear zones – often with gold in Zimbabwe.", "Bright emerald-green mica in carbonate-altered rock."],
+ ["Biotite", ["black", "brown"], ["none"], 2.5, 3, ["pearly"], 0, 0, 0, ["platy"], "Potassic alteration; granites.", "Black flexible flakes."],
+ ["Chlorite", ["green", "dkgreen"], ["green", "none"], 2, 2.5, ["pearly", "greasy"], 0, 0, 0, ["platy", "massive"], "Chlorite alteration in greenstones; common around ore zones.", "Soft green flakes, not elastic."],
+ ["Epidote", ["green"], ["none"], 6, 7, ["vitreous"], 0, 0, 0, ["prism", "granular"], "Propylitic alteration.", "Pistachio green, hard."],
+ ["Actinolite / tremolite", ["green", "white"], ["none"], 5, 6, ["vitreous", "silky"], 0, 0, 0, ["needle", "prism"], "Metamorphosed mafic and ultramafic rocks.", "Green or white needles and fibres."],
+ ["Hornblende", ["black", "dkgreen"], ["none", "grey"], 5, 6, ["vitreous"], 0, 0, 0, ["prism"], "Mafic igneous and metamorphic rocks.", "Black prisms with two cleavages at about 120°."],
+ ["Pyroxene", ["dkgreen", "black", "brown"], ["none", "grey"], 5, 6, ["vitreous"], 0, 0, 0, ["prism", "granular"], "Mafic and ultramafic rocks (Great Dyke).", "Stubby dark crystals, cleavages near 90°."],
+ ["Olivine", ["green"], ["none"], 6.5, 7, ["vitreous"], 0, 0, 0, ["granular"], "Ultramafic rocks.", "Olive-green glassy grains."],
+ ["Serpentine", ["green", "dkgreen"], ["none"], 2.5, 4, ["greasy", "silky"], 0, 0, 0, ["massive", "needle"], "Altered ultramafic rock – chromite, nickel and asbestos host.", "Waxy green, smooth, slippery surfaces."],
+ ["Asbestos (chrysotile)", ["white", "green"], ["none"], 2.5, 3, ["silky"], 0, 0, 0, ["needle"], "Serpentinite (e.g. Shabani, Mashava). HEALTH HAZARD – do not break or bag loose.", "Silky fibres that pull apart; wet it and leave it."],
+ ["Talc", ["white", "green"], ["none"], 1, 1, ["pearly", "greasy"], 0, 0, 0, ["platy", "massive"], "Ultramafic alteration.", "Fingernail scratches it; soapy feel."],
+ ["Garnierite (nickel clay)", ["green"], ["none", "green"], 2, 3, ["earthy", "greasy"], 0, 0, 0, ["crust", "massive"], "Nickel laterite over ultramafic rocks.", "Apple-green earthy coatings; assay for Ni."],
+ ["Kaolinite (clay)", ["white"], ["none"], 2, 2.5, ["earthy"], 0, 0, 0, ["massive"], "Clay (argillic) alteration or weathered feldspar.", "Soft, chalky, smells earthy when breathed on."],
+ ["K-feldspar", ["pink", "white"], ["none"], 6, 6, ["vitreous"], 0, 0, 0, ["prism", "granular"], "Granite, pegmatite, potassic alteration.", "Pink blocky crystals with two cleavages."],
+ ["Plagioclase", ["white", "grey"], ["none"], 6, 6.5, ["vitreous"], 0, 0, 0, ["prism", "granular"], "Common in igneous rocks.", "Fine parallel striations on cleavage faces."],
+ ["Gypsum", ["white", "clear"], ["none"], 2, 2, ["vitreous", "pearly", "silky"], 0, 0, 0, ["platy", "needle"], "Evaporites; oxidised sulphide zones.", "Fingernail scratches it; no fizz."],
+ ["Kyanite", ["blue", "white"], ["none"], 4.5, 7, ["vitreous"], 0, 0, 0, ["prism"], "Metamorphic grade.", "Blue blades, softer along the length than across."],
+ ["Rutile", ["redbrown", "black"], ["brown"], 6, 6.5, ["adamantine", "metallic"], 0, 0, 1, ["needle", "prism"], "Titanium; needles in quartz.", "Reddish needles with brilliant lustre."],
+ ["Apatite", ["green", "blue", "yellow"], ["none"], 5, 5, ["vitreous"], 0, 0, 0, ["prism"], "Phosphate (e.g. Dorowa carbonatite).", "Six-sided prisms; knife just scratches."],
+ ["Monazite", ["redbrown", "yellow"], ["none"], 5, 5.5, ["resinous"], 0, 0, 1, ["granular"], "Rare earths, thorium – pegmatites and sands.", "Heavy resinous yellow-brown grains; slightly radioactive."],
+ ["Bismuthinite", ["steel"], ["grey"], 2, 2, ["metallic"], 0, 0, 1, ["needle"], "Bismuth; with gold in some granite-related veins.", "Soft, heavy lead-grey needles."],
+];
+
+const MK = MINERALS.map(m => ({name: m[0], col: m[1], str: m[2], h: [m[3], m[4]], lus: m[5], mag: m[6], acid: m[7], heavy: m[8], hab: m[9], sig: m[10], tip: m[11]}));
+const metallicL = new Set(["metallic", "submetallic"]);
+
+// --------------------------------------------------------------------------- learned examples (IndexedDB "minex")
+// {id, name, conf: "field"|"lens"|"lab", props: {col, str, hard, lus, mag, acid, heavy, hab[]}, emb: Float32Array(1280) or null, project, time, by, src: "me"|"library"}
+let MX = null;
+async function mxAll() { if (!MX) MX = (await DB.all("minex")) || []; return MX; }
+async function mxPut(e) { await DB.put("minex", e); MX = null; }
+
+function hardBracket(b) { return b === "nail" ? [0, 2.5] : b === "knife" ? [2.5, 5.5] : b === "glass" ? [5.5, 10] : null; }
+function scoreMinerals(obs, ex, projectName) {
+  const out = MK.map(m => {
+    let s = 0; const why = [];
+    const add = (v, txt) => { s += v; if (txt) why.push([v > 0, txt]); };
+    if (obs.col && obs.col.length) { const hit = obs.col.some(c => m.col.includes(c)); add(hit ? 1.2 : -1.3, hit ? "colour" : null); }
+    if (obs.str) { const hit = m.str.includes(obs.str); add(hit ? 2.2 : -2.6, hit ? "streak" : "streak differs"); }
+    if (obs.hard) { const [a, b] = hardBracket(obs.hard); const hit = m.h[1] >= a && m.h[0] <= b; add(hit ? 1.5 : -2.2, hit ? "hardness" : "hardness differs"); }
+    if (obs.lus) { const hit = m.lus.includes(obs.lus), fam = metallicL.has(obs.lus) === m.lus.some(l => metallicL.has(l));
+      add(hit ? 1.3 : fam ? -0.4 : -2.6, hit ? "lustre" : fam ? null : "lustre differs"); }
+    if (obs.mag != null && obs.mag !== "") { const v = +obs.mag; add(v === m.mag ? (v ? 2.2 : 0.3) : -2.2, v === m.mag ? (v ? "magnetic" : null) : "magnetism differs"); }
+    if (obs.acid != null && obs.acid !== "") { const v = +obs.acid; add(v === m.acid ? (v ? 2 : 0.3) : -1.8, v === m.acid ? (v ? "acid reaction" : null) : "acid differs"); }
+    if (obs.heavy) add(m.heavy ? 0.8 : -0.4, m.heavy ? "heavy" : null);
+    (obs.hab || []).forEach(h => { if (m.hab.includes(h)) add(0.6, MHAB[h].toLowerCase()); });
+    // what this phone (and the shared library) has learned about this mineral
+    const mine = ex.filter(e => e.name === m.name), n = mine.reduce((a, e) => a + w8(e), 0);
+    if (n > 0) {
+      const lw = n / (n + 4);
+      const learn = (key, v, K) => { if (v == null || v === "" || (Array.isArray(v) && !v.length)) return;
+        const c = mine.reduce((a, e) => a + w8(e) * (Array.isArray(v) ? (v.some(x => (e.props[key] || []).includes(x)) ? 1 : 0) : (e.props[key] == v ? 1 : 0)), 0);
+        s += lw * Math.log(((c + 0.5) / (n + 0.5 * K)) * K) * 0.7; };
+      learn("col", obs.col, 6); learn("str", obs.str, 6); learn("hard", obs.hard, 3); learn("lus", obs.lus, 5); learn("mag", obs.mag, 3); learn("acid", obs.acid, 3);
+      const here = mine.filter(e => e.project === projectName).length;
+      s += 0.25 * Math.log(1 + n) + 0.35 * Math.log(1 + here);
+      if (here) why.push([true, `seen ${here}× in this project`]);
+    }
+    return {m, s, why};
+  });
+  return out;
+}
+const w8 = e => e.conf === "lab" ? 3 : e.conf === "lens" ? 1.5 : 1;
+
+// --------------------------------------------------------------------------- photo fingerprints (on-device MobileNetV2)
+const PHOTO = {sess: null, loading: null};
+function photoModelReady() { return !!PHOTO.sess; }
+async function loadPhotoModel(onMsg) {
+  if (PHOTO.sess) return PHOTO.sess;
+  if (PHOTO.loading) return PHOTO.loading;
+  PHOTO.loading = (async () => {
+    onMsg && onMsg("Loading the photo model (about 24 MB the first time, then it works offline)…");
+    if (!window.ort) await new Promise((res, rej) => { const s = document.createElement("script"); s.src = "vendor/ort/ort.wasm.min.js"; s.onload = res; s.onerror = () => rej(new Error("photo engine not found")); document.head.appendChild(s); });
+    ort.env.wasm.numThreads = 1; ort.env.wasm.wasmPaths = new URL("vendor/ort/", location.href).href;
+    PHOTO.sess = await ort.InferenceSession.create("models/mobilenetv2_features.onnx", {executionProviders: ["wasm"]});
+    LS.set("photomodel", true);
+    return PHOTO.sess;
+  })();
+  try { return await PHOTO.loading; } catch (e) { PHOTO.loading = null; throw e; }
+}
+async function embedBlob(blob) {
+  const sess = await loadPhotoModel();
+  const bmp = await createImageBitmap(blob);
+  // centre square crop: the specimen is usually in the middle
+  const side = Math.min(bmp.width, bmp.height), sx = (bmp.width - side) / 2, sy = (bmp.height - side) / 2;
+  const c = document.createElement("canvas"); c.width = c.height = 224; const g = c.getContext("2d");
+  g.drawImage(bmp, sx + side * 0.08, sy + side * 0.08, side * 0.84, side * 0.84, 0, 0, 224, 224);
+  const d = g.getImageData(0, 0, 224, 224).data, N = 224 * 224, x = new Float32Array(3 * N);
+  const mean = [0.485, 0.456, 0.406], sd = [0.229, 0.224, 0.225];
+  for (let i = 0; i < N; i++) for (let k = 0; k < 3; k++) x[k * N + i] = (d[i * 4 + k] / 255 - mean[k]) / sd[k];
+  const out = await sess.run({input: new ort.Tensor("float32", x, [1, 3, 224, 224])});
+  const v = Float32Array.from(out[Object.keys(out)[0]].data); let n = 0; for (const a of v) n += a * a; n = Math.sqrt(n) || 1;
+  for (let i = 0; i < v.length; i++) v[i] /= n;
+  return v;
+}
+function cosine(a, b) { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; }
+function packEmb(v) { if (!v) return null; let mx = 0; for (const a of v) mx = Math.max(mx, Math.abs(a)); const q = new Int8Array(v.length);
+  for (let i = 0; i < v.length; i++) q[i] = Math.round(v[i] / (mx || 1) * 127); return {s: mx / 127, q: b64(new Uint8Array(q.buffer))}; }
+function unpackEmb(p) { if (!p) return null; if (p instanceof Float32Array) return p; const u = unb64(p.q), q = new Int8Array(u.buffer, u.byteOffset, u.length);
+  const v = new Float32Array(q.length); let n = 0; for (let i = 0; i < q.length; i++) { v[i] = q[i] * p.s; n += v[i] * v[i]; } n = Math.sqrt(n) || 1; for (let i = 0; i < v.length; i++) v[i] /= n; return v; }
+function photoVotes(emb, ex) {
+  const withE = ex.filter(e => e.emb).map(e => ({e, sim: cosine(emb, unpackEmb(e.emb))})).sort((a, b) => b.sim - a.sim).slice(0, 9);
+  const votes = {}; let best = {};
+  const top = withE.length ? withE[0].sim : 0;     // the closest photos count most (soft nearest neighbour)
+  withE.forEach(({e, sim}) => { const w = Math.exp(18 * (sim - top)) * Math.max(0, sim - 0.3) * w8(e); votes[e.name] = (votes[e.name] || 0) + w; if (!best[e.name] || sim > best[e.name]) best[e.name] = sim; });
+  const tot = Object.values(votes).reduce((a, b) => a + b, 0) || 1;
+  return {votes: Object.fromEntries(Object.entries(votes).map(([k, v]) => [k, v / tot])), best, n: ex.filter(e => e.emb).length};
+}
+
+// --------------------------------------------------------------------------- the Identify screen
+function chipsHTML(id, dict, multi, sel = []) {
+  return `<div class="chips" id="${id}">${Object.entries(dict).map(([k, v]) => `<label><input type="${multi ? "checkbox" : "radio"}" name="${id}" value="${k}" ${sel.includes(k) ? "checked" : ""}><span>${esc(v)}</span></label>`).join("")}</div>`;
+}
+const idbox = () => $("#idbox");
+function openIdentify(opts = {}) {
+  // opts.onPick(name, conf, photoId) ; opts.photoId to start with
+  const st = {obs: {col: [], hab: []}, photoBlob: null, photoId: opts.photoId || null, emb: null, results: []};
+  const el = idbox(); el.hidden = false; document.body.classList.add("idopen");
+  el.innerHTML = `<div class="idhead"><button class="btn sm" id="id-x" aria-label="Close">✕</button><b>Identify a mineral</b><span class="mute" id="id-n"></span></div>
+    <div class="idbody">
+      <div class="card" style="margin:0 0 10px">
+        <div class="row" style="align-items:center;gap:10px"><div id="id-ph" class="idph">📷</div>
+          <div class="grow"><label class="btn pri" style="width:100%">Photo of the mineral<input type="file" id="id-file" accept="image/*" capture="environment" hidden></label>
+          <div class="mute" style="font-size:12.5px;margin-top:4px" id="id-pmsg">Close-up, in daylight, filling the frame. Compared with minerals confirmed before.</div></div></div></div>
+      <div class="mute" style="margin:2px 0 6px">Answer what you can – each test narrows it down.</div>
+      <label class="f">Streak (rub on the back of a tile)</label>${chipsHTML("id-str", Object.assign({"": "Not tested"}, MSTR), false, [""])}
+      <label class="f">Hardness</label>${chipsHTML("id-hard", {"": "Not tested", nail: "Fingernail scratches it", knife: "Knife scratches it, not nail", glass: "Scratches glass / knife can't"}, false, [""])}
+      <label class="f">Lustre</label>${chipsHTML("id-lus", Object.assign({"": "Not sure"}, MLUS), false, [""])}
+      <label class="f">Colour (all that apply)</label>${chipsHTML("id-col", MCOL, true)}
+      <label class="f">Magnet</label>${chipsHTML("id-mag", {"": "Not tested", x2: "Strongly attracted", x1: "Weakly", x0: "Not attracted"}, false, [""])}
+      <label class="f">Dilute acid (HCl)</label>${chipsHTML("id-acid", {"": "Not tested", x1: "Fizzes", x2: "Only when powdered", x0: "No fizz"}, false, [""])}
+      <label class="f">Shape (any)</label>${chipsHTML("id-hab", MHAB, true)}
+      <label class="row" style="gap:8px;margin-top:8px"><input type="checkbox" id="id-heavy" style="width:22px;height:22px"><span>Feels heavy for its size</span></label>
+      <h3 style="margin:16px 0 6px">Best matches</h3><div id="id-res" class="list"></div>
+      <button class="btn" id="id-other" style="width:100%;margin-top:10px">It is something else – type the name</button>
+      <div class="idbest" id="id-best"><span class="grow mute">Take a photo or do a test</span></div>
+    </div>`;
+  const close = () => { el.hidden = true; el.innerHTML = ""; document.body.classList.remove("idopen"); };
+  $("#id-x").onclick = close;
+  const read = () => {
+    const one = id => (el.querySelector(`#${id} input:checked`) || {}).value || "";
+    const many = id => [...el.querySelectorAll(`#${id} input:checked`)].map(i => i.value);
+    st.obs = {str: one("id-str"), hard: one("id-hard"), lus: one("id-lus"), col: many("id-col"), mag: one("id-mag").slice(1), acid: one("id-acid").slice(1),
+      hab: many("id-hab"), heavy: $("#id-heavy").checked};
+    rank();
+  };
+  el.querySelectorAll("input").forEach(i => i.onchange = i.id === "id-file" ? null : read);
+  $("#id-file").onchange = async e => {
+    const f = e.target.files[0]; if (!f) return; e.target.value = "";
+    st.photoBlob = f; $("#id-ph").innerHTML = `<img src="${URL.createObjectURL(f)}" alt="">`;
+    try { $("#id-pmsg").textContent = "Reading the photo…"; st.emb = await embedBlob(f);
+      const ex = await mxAll(), n = ex.filter(x => x.emb).length;
+      $("#id-pmsg").textContent = n ? `Compared with ${n} confirmed photo(s).` : "No confirmed photos yet – the photo is kept, and from now on it learns from every mineral you confirm.";
+    } catch (err) { $("#id-pmsg").textContent = "Photo kept; matching photos needs one download with signal first (" + err.message + ")."; }
+    rank();
+  };
+  $("#id-other").onclick = () => { const n = (prompt("Mineral name") || "").trim(); if (n) pick(n); };
+  async function rank() {
+    const ex = await mxAll();
+    $("#id-n").textContent = ex.length ? `learned from ${ex.length}` : "";
+    const sc = scoreMinerals(st.obs, ex, S.proj ? S.proj.name : "");
+    let pv = null;
+    if (st.emb) { pv = photoVotes(st.emb, ex); sc.forEach(r => { const v = pv.votes[r.m.name]; const g = Math.max(0, Math.min(1, ((pv.best[r.m.name] || 0) - 0.7) / 0.25)); if (v && g > 0) { r.s += 3.6 * v * g; r.why.push([true, `photo looks like your ${r.m.name.toLowerCase()} (${Math.round(pv.best[r.m.name] * 100)}%)`]); } });
+      // a confirmed name that is not in the key (typed in) still competes through photos
+      Object.keys(pv.votes).filter(k => !MK.some(m => m.name === k)).forEach(k => sc.push({m: {name: k, sig: "Added by you or a colleague.", tip: "Confirm as before."}, s: 3.6 * pv.votes[k] * Math.max(0, Math.min(1, ((pv.best[k] || 0) - 0.7) / 0.25)), why: [[true, `photo looks like your ${k.toLowerCase()}`]]})); }
+    const any = Object.values(st.obs).some(v => Array.isArray(v) ? v.length : v) || st.emb;
+    const mx = Math.max(...sc.map(r => r.s)), Z = sc.reduce((a, r) => a + Math.exp(r.s - mx), 0);
+    st.results = sc.map(r => Object.assign(r, {p: Math.exp(r.s - mx) / Z})).sort((a, b) => b.s - a.s).slice(0, 6);
+    $("#id-res").innerHTML = !any ? '<p class="mute">Take a photo or do a test to see matches.</p>' : st.results.map((r, i) => `
+      <div class="opt" style="display:block;cursor:default">
+        <div class="row" style="align-items:center"><b class="grow" style="font-size:16px">${esc(r.m.name)}</b><span class="pill" style="background:${i ? "#9AA3B2" : "#1F3864"}">${Math.round(r.p * 100)}%</span></div>
+        <div style="font-size:12.5px;margin:3px 0">${r.why.slice(0, 5).map(([ok, t]) => `<span style="color:${ok ? "#1E7B34" : "#B00020"}">${ok ? "✓" : "✗"} ${esc(t)}</span>`).join(" · ")}</div>
+        <div style="font-size:13.5px">${esc(r.m.sig || "")}</div><div class="mute" style="font-size:12.5px;margin-top:2px">Check: ${esc(r.m.tip || "")}</div>
+        <button class="btn ${i ? "" : "pri"} sm" data-pick="${i}" style="margin-top:6px">This is it</button></div>`).join("");
+    el.querySelectorAll("[data-pick]").forEach(b => b.onclick = () => pick(st.results[+b.dataset.pick].m.name));
+    const t = st.results[0];
+    $("#id-best").innerHTML = any && t ? `<div class="grow"><div class="mute" style="font-size:12px">Best match so far</div><b style="font-size:16px">${esc(t.m.name)}</b> <span class="mute">${Math.round(t.p * 100)}%</span>
+      ${st.results[1] ? `<span class="mute" style="font-size:12.5px"> · then ${esc(st.results[1].m.name)}</span>` : ""}</div><button class="btn pri sm" id="id-see">See matches</button>`
+      : '<span class="grow mute">Take a photo or do a test</span>';
+    const see = $("#id-see"); if (see) see.onclick = () => $("#id-res").scrollIntoView({behavior: "smooth", block: "start"});
+  }
+  async function pick(name) {
+    const conf = await chooseConf(name); if (!conf) return;
+    let pid = st.photoId;
+    if (st.photoBlob && !pid) { const info = typeof photoInfo === "function" ? photoInfo() : {}; info.kind = "mineral"; const blob = await stampPhoto(st.photoBlob, info);
+      pid = uid(); await DB.put("photos", Object.assign({id: pid, blob, name: name + ".jpg"}, info)); }
+    const e = {id: uid(), name, conf, props: st.obs, emb: st.emb ? packEmb(st.emb) : null, photo: pid || null, project: S.proj ? S.proj.name : "",
+      target: ($("#f-target") && $("#f-target").value) || "", time: nowStamp(), by: settings.name || LS.get("syncuser", "") || "", src: "me"};
+    await mxPut(e);
+    toast(`${name} saved – the key has learned from it`);
+    close(); opts.onPick && opts.onPick(name, conf, pid, e.id);
+  }
+  rank();
+}
+function chooseConf(name) {
+  return new Promise(res => {
+    const el = document.createElement("div"); el.className = "idconf";
+    el.innerHTML = `<div class="card" style="max-width:360px;margin:auto"><b>How sure are you that it is ${esc(name)}?</b>
+      <div class="list" style="margin-top:8px">
+      <button class="opt" data-c="field" style="width:100%;text-align:left"><span class="ic">👁️</span><div><b>Field guess</b><div class="mute" style="font-size:12.5px">by eye and simple tests</div></div></button>
+      <button class="opt" data-c="lens" style="width:100%;text-align:left"><span class="ic">🔍</span><div><b>Checked with a hand lens and tests</b><div class="mute" style="font-size:12.5px">counts more when learning</div></div></button>
+      <button class="opt" data-c="lab" style="width:100%;text-align:left"><span class="ic">🧪</span><div><b>Confirmed by assay or lab</b><div class="mute" style="font-size:12.5px">counts most</div></div></button></div>
+      <button class="btn" data-c="" style="width:100%;margin-top:6px">Cancel</button></div>`;
+    document.body.appendChild(el);
+    el.querySelectorAll("[data-c]").forEach(b => b.onclick = () => { el.remove(); res(b.dataset.c); });
+  });
+}
+// confirm a field guess later (e.g. when the assay comes back): upgrades the example
+async function upgradeExample(id, conf) { const ex = await mxAll(), e = ex.find(x => x.id === id); if (e) { e.conf = conf; await mxPut(e); } }
+
+// --------------------------------------------------------------------------- shared library from the laptop
+async function importMineralLibrary(lib) {
+  if (!lib || !Array.isArray(lib.examples)) return 0;
+  const have = new Set((await mxAll()).map(e => e.id)); let n = 0;
+  for (const e of lib.examples) { if (have.has(e.id)) continue; await DB.put("minex", Object.assign({}, e, {src: "library"})); n++; }
+  MX = null; return n;
+}
+async function mineralExportRows() {
+  return (await mxAll()).filter(e => e.src !== "library");
+}
+
 }

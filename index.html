@@ -94,6 +94,22 @@ body.drawing #fab,body.drawing #welcome{display:none}
 .tile.pick{border:2px solid var(--navy);background:#E8EEF8}
 @media (prefers-color-scheme:dark){.tile.pick{background:#24365C;border-color:var(--gold)}}
 .savebar{position:sticky;bottom:calc(-18px - var(--safe-b));margin:14px -14px calc(-18px - var(--safe-b));padding:10px 14px calc(10px + var(--safe-b));background:var(--bg);border-top:1px solid var(--line);display:flex;gap:8px}
+#clino .in{background:var(--card);width:100%;max-width:520px;border-radius:18px 18px 0 0;padding:16px 16px calc(16px + var(--safe-b, 0px))}
+#idbox .chips input,#chatkind input{position:absolute;opacity:0;pointer-events:none}
+#idbox .chips label,#chatkind label{position:relative;min-height:40px;cursor:pointer}
+#idbox .chips label:has(input:checked),#chatkind label:has(input:checked){background:var(--navy);border-color:var(--navy);color:#fff}
+#idbox .chips label:has(input:focus-visible){outline:2px solid var(--gold);outline-offset:2px}
+.idhead .btn{background:rgba(255,255,255,.16);color:#fff;border:0;min-width:44px}
+.idbest{position:sticky;bottom:0;margin:12px -14px 0;padding:10px 14px calc(10px + env(safe-area-inset-bottom));background:var(--card);border-top:1px solid var(--line);display:flex;align-items:center;gap:10px;box-shadow:0 -4px 12px rgba(0,0,0,.08)}
+#idbox{position:fixed;inset:0;z-index:3000;background:var(--bg);display:flex;flex-direction:column}
+#idbox[hidden]{display:none}
+.idhead{display:flex;align-items:center;gap:10px;padding:calc(10px + env(safe-area-inset-top)) 12px 10px;background:var(--navy);color:#fff}
+.idhead b{flex:1;font-size:17px}.idhead .mute{color:#cfd6e6}
+.idbody{flex:1;overflow:auto;padding:12px 14px calc(24px + env(safe-area-inset-bottom))}
+.idph{width:72px;height:72px;border-radius:12px;background:var(--card);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;font-size:28px;overflow:hidden;flex:none}
+.idph img{width:100%;height:100%;object-fit:cover}
+.idconf{position:fixed;inset:0;z-index:3100;background:rgba(0,0,0,.45);display:flex;padding:16px;align-items:center}
+.idconf .opt{border:0;background:none;font:inherit;color:inherit}
 .hint{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:9px 12px;margin-bottom:10px;font-size:14px}
 .opt{display:flex;align-items:center;gap:12px;padding:12px 4px;border-bottom:1px solid var(--line);cursor:pointer}
 .opt:last-child{border-bottom:0}
@@ -126,15 +142,19 @@ details.more summary{font-weight:650;color:var(--navy);padding:6px 0;cursor:poin
 <body>
 <header id="top">
   <h1 id="ptitle" role="button" aria-label="Switch project">Tapeza Field<small>No project loaded</small></h1>
+  <button id="b-msg" aria-label="Messages" style="display:none;position:relative;background:none;border:0;color:#fff;font-size:22px;padding:4px 6px">💬<span id="msgn" style="display:none;position:absolute;top:-2px;right:-4px;background:#C0392B;color:#fff;border-radius:9px;font-size:11px;font-weight:700;padding:1px 5px"></span></button>
   <div id="gps"><span class="dot" id="gdot"></span><b id="gacc">GPS off</b><br><span id="gxy"></span></div>
 </header>
 
 <main>
 <section class="view on" id="v-map">
   <div id="map"></div>
+  <div id="apbox" style="display:none;position:absolute;left:54px;right:78px;top:10px;z-index:901;background:var(--card);border-radius:12px;box-shadow:0 4px 16px rgba(0,0,0,.22);padding:8px 10px;gap:8px;align-items:center"></div>
   <div id="mapbtns">
     <button id="b-me" aria-label="Go to my position"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="#1E88E5"/><circle cx="12" cy="12" r="8" fill="none" stroke="#1E88E5" stroke-width="2"/></svg><span>Me</span></button>
     <button id="b-claim" aria-label="Show the claim"><svg viewBox="0 0 24 24"><path d="M4 7l6-3 10 4-2 11-12-2z" fill="none" stroke="#C00000" stroke-width="2.2"/></svg><span>Claim</span></button>
+    <button id="b-ruler" aria-label="Ruler"><svg viewBox="0 0 24 24"><path d="M3 15L15 3l6 6L9 21z M7 13l2 2 M10 10l2 2 M13 7l2 2" fill="none" stroke="#1F3864" stroke-width="2"/></svg><span>Ruler</span></button>
+    <button id="b-reports" aria-label="Reports"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z M14 3v5h5 M9 13h7 M9 17h7" fill="none" stroke="#1F3864" stroke-width="2"/></svg><span>Reports</span></button>
     <button id="b-layers" aria-label="Map layers"><svg viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5z M3 13l9 5 9-5" fill="none" stroke="#1F3864" stroke-width="2"/></svg><span>Layers</span></button>
   </div>
   <div id="oldbtns" hidden>
@@ -159,7 +179,7 @@ details.more summary{font-weight:650;color:var(--navy);padding:6px 0;cursor:poin
       <div class="mute" id="navname"></div>
       <div class="big" id="navdist">–</div>
       <div class="mute" id="navbrg"></div>
-      <div class="row" style="margin-top:6px"><button class="btn sm pri" id="nav-rec">Record</button><button class="btn sm" id="nav-info">Details</button><button class="btn sm" id="nav-stop">Stop</button></div>
+      <div class="row" style="margin-top:6px"><button class="btn sm pri" id="nav-rec">Record</button><button class="btn sm" id="nav-info">Details</button><button class="btn sm" id="nav-cant">Can't reach</button><button class="btn sm" id="nav-stop">Stop</button></div>
     </div>
   </div>
   <div id="drawbar" hidden><div id="dmsg"></div><div class="row" style="margin-top:8px">
@@ -170,6 +190,7 @@ details.more summary{font-weight:650;color:var(--navy);padding:6px 0;cursor:poin
 
 <section class="view" id="v-targets">
   <div class="row" style="margin-bottom:10px"><input id="tq" placeholder="Search targets, collars, mines" class="grow"></div>
+  <div class="row" style="gap:8px;margin-bottom:10px"><button class="btn pri grow" id="b-plan">🧭 Plan the shortest route</button><button class="btn" id="b-survey2">📡 Survey lines</button></div>
   <div class="seg" id="tseg" style="margin-bottom:10px"><button data-k="t" class="on">Targets</button><button data-k="c">Drill collars</button><button data-k="o">Other</button></div>
   <div class="card list" id="tlist"></div>
 </section>
@@ -192,6 +213,8 @@ details.more summary{font-weight:650;color:var(--navy);padding:6px 0;cursor:poin
     <p class="mute" style="margin-top:0">Projects sent by Tapeza appear here by themselves when you have signal; projects already on the phone are kept up to date.</p>
     <div class="row"><button class="btn pri grow" id="b-sync">Check for projects</button><button class="btn sm" id="b-syncpw">Switch user</button></div>
     <button class="btn" id="b-ask" style="width:100%;margin-top:8px">Ask for access (new user)</button>
+    <button class="btn pri" id="b-invite" style="width:100%;margin-top:8px;display:none">✉️ Invite someone (WhatsApp, SMS, email)</button>
+    <button class="btn" id="b-shareapp" style="width:100%;margin-top:8px">📤 Share the app link</button>
     <label class="row" style="gap:8px;margin-top:8px;align-items:center"><input type="checkbox" id="autoload" style="width:22px;height:22px"><span>Load all my projects automatically (new ones too)</span></label>
     <p class="mute" id="syncmsg" style="margin:6px 0 0"></p>
     <div class="list" id="rplist" style="margin-top:8px"></div>
@@ -212,6 +235,10 @@ details.more summary{font-weight:650;color:var(--navy);padding:6px 0;cursor:poin
 </section>
 
 <section class="view" id="v-help">
+  <button class="btn pri" id="b-guide" style="width:100%;margin-bottom:10px">👋 How the app works</button>
+  <button class="btn" id="b-survey" style="width:100%;margin-bottom:10px">📡 Geophysics survey lines (coordinates and direction)</button>
+  <label class="card" style="display:flex;gap:10px;align-items:center;margin-bottom:10px"><input type="checkbox" id="b-awake" style="width:24px;height:24px">
+    <div><b>Keep the screen on while guiding</b><div class="mute" style="font-size:13px">GPS stops when the screen locks, so the screen stays on while the arrow is guiding you, walking a survey line or measuring. Uses more battery.</div></div></label>
   <div class="card" style="text-align:center"><b>Tapeza Field <span id="appver"></span></b>
     <div style="margin-top:6px">Developed by <b>Martin January</b></div>
     <div class="mute" style="font-size:13px">Independent consultant · <a href="mailto:martinjanuary@gmail.com">martinjanuary@gmail.com</a> · <a href="tel:+263773734444">+263 773 734 444</a></div>
@@ -256,11 +283,14 @@ details.more summary{font-weight:650;color:var(--navy);padding:6px 0;cursor:poin
   <button data-v="help"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="2" fill="currentColor"/><circle cx="12" cy="12" r="2" fill="currentColor"/><circle cx="19" cy="12" r="2" fill="currentColor"/></svg>More</button>
 </nav>
 
+<div id="rubar" style="display:none;position:fixed;left:10px;right:10px;bottom:calc(76px + var(--safe-b, 0px));z-index:950;background:var(--card);border-radius:14px;box-shadow:0 4px 18px rgba(0,0,0,.25);padding:10px;gap:8px;align-items:center"></div>
+<div id="clino" style="display:none;position:fixed;inset:0;z-index:6000;background:rgba(0,0,0,.45);align-items:flex-end;justify-content:center"></div>
 <div id="sheet"><div class="in" id="sheetin"></div></div>
 <div id="toast"></div>
 
 <script src="vendor/leaflet.js"></script>
 <script src="vendor/jszip.min.js"></script>
-<script src="app.js?v=1.9.0"></script>
+<script src="app.js?v=2.4.0"></script>
+<div id="idbox" hidden></div>
 </body>
 </html>
