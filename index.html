@@ -81,6 +81,10 @@ textarea{min-height:80px;resize:vertical}
   font-size:17px;font-weight:700;box-shadow:0 4px 16px rgba(0,0,0,.35);display:flex;align-items:center;gap:8px}
 #fab svg{width:22px;height:22px}
 #navbox.on~#fab{display:none}
+body.drawing #fab,body.drawing #welcome{display:none}
+#drawbar{position:absolute;left:10px;right:10px;bottom:14px;z-index:950;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px 12px;box-shadow:0 4px 16px rgba(0,0,0,.3)}
+#drawbar .btn{min-height:44px;padding:0 10px}
+#drawbar[hidden]{display:none}
 .tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .tile{border:1px solid var(--line);background:var(--card);border-radius:14px;min-height:84px;padding:10px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-weight:650;font-size:15px;text-align:center}
 .tile .ic{font-size:28px;line-height:1}
@@ -158,6 +162,9 @@ details.more summary{font-weight:650;color:var(--navy);padding:6px 0;cursor:poin
       <div class="row" style="margin-top:6px"><button class="btn sm pri" id="nav-rec">Record</button><button class="btn sm" id="nav-info">Details</button><button class="btn sm" id="nav-stop">Stop</button></div>
     </div>
   </div>
+  <div id="drawbar" hidden><div id="dmsg"></div><div class="row" style="margin-top:8px">
+    <button class="btn" id="d-here">📍 Where I stand</button><button class="btn" id="d-undo">Undo</button>
+    <button class="btn pri grow" id="d-done">Finish</button><button class="btn" id="d-cancel" aria-label="Cancel drawing">✕</button></div></div>
   <button id="fab" aria-label="Record here"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="#fff" stroke-width="2.8"/></svg>Record here</button>
 </section>
 
@@ -174,6 +181,7 @@ details.more summary{font-weight:650;color:var(--navy);padding:6px 0;cursor:poin
     <div class="tiles" id="rtiles"></div>
   </div>
   <div class="card"><h2 style="display:flex;justify-content:space-between"><span>Recorded</span><span class="mute" id="rcount"></span></h2>
+    <button class="btn" id="b-stereo" style="width:100%;margin-bottom:8px">📐 Stereonet of strike / dip</button>
     <div class="seg" id="rseg" style="margin-bottom:6px"><button data-k="" class="on">All</button><button data-k="check">Checks</button><button data-k="sample">Samples</button><button data-k="pt">Points</button></div>
     <div class="list" id="rlist"></div></div>
 </section>
@@ -232,6 +240,8 @@ details.more summary{font-weight:650;color:var(--navy);padding:6px 0;cursor:poin
   <li><b>Targets</b>: tap one, then <b>Go</b>. The arrow points to it (turn the compass on) with the distance.</li>
   <li>At the target: <b>Record › Target check</b> – status, rock, alteration, veins, notes, photos, strike and dip.</li>
   <li>Log <b>samples</b>, <b>old workings</b> and <b>pegs / beacons</b>; use <b>Average GPS</b> for beacons and collars.</li>
+  <li><b>Record here › Draw line or area</b>: map contacts, veins, faults, trenches (lines) or old workings, outcrop, alteration (areas). Tap the map, or walk and press <b>Where I stand</b> at each bend.</li>
+  <li><b>Record › Stereonet</b>: your strike and dip readings on an equal-area net with the mean of each type and a rose of strikes.</li>
   <li>Back in signal: <b>Projects › Share ZIP</b> to yourself, then in Tapeza <b>Field › Import phone field data…</b> Tapeza learns from the hits and misses, uses the strike and dip in the drill design, and checks new holes against workings and pegs.</li></ol>
   </div>
   <div class="card"><h2>Status meanings</h2><div class="list" id="stlegend"></div></div>
@@ -251,6 +261,6 @@ details.more summary{font-weight:650;color:var(--navy);padding:6px 0;cursor:poin
 
 <script src="vendor/leaflet.js"></script>
 <script src="vendor/jszip.min.js"></script>
-<script src="app.js?v=1.8.1"></script>
+<script src="app.js?v=1.9.0"></script>
 </body>
 </html>

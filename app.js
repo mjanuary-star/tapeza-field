@@ -1,7 +1,7 @@
 /* Tapeza Field 1.0 – field companion for Tapeza. Works offline; records stay on the phone until sent. */
 {
 // Tapeza Field – © 2026 Martin January (martinjanuary@gmail.com). All rights reserved.
-const VERSION = "1.8.1";
+const VERSION = "1.9.0";
 document.addEventListener("DOMContentLoaded", () => { const v = document.getElementById("appver"); if (v) v.textContent = VERSION; });
 setTimeout(() => { const v = document.getElementById("appver"); if (v) v.textContent = VERSION; }, 0);
 const $ = s => document.querySelector(s);
@@ -12,7 +12,13 @@ const STATUS = [["Not visited", "", "#9AA3B2"], ["Visited – mineralised (hit)"
   ["Sampled – awaiting assays", "", "#1E88E5"], ["Dropped (access or permission)", "", "#8D6E63"]];
 const PCOL = {1: "#D7263D", 2: "#F28C28", 3: "#F2D02B"};
 const KIND = {check: ["Target check", "#1F3864"], sample: ["Sample", "#7B1FA2"], measure: ["Strike / dip", "#00838F"],
-  working: ["Old working", "#8D6E63"], peg: ["Peg / beacon", "#C00000"], point: ["Point", "#546E7A"]};
+  working: ["Old working", "#8D6E63"], peg: ["Peg / beacon", "#C00000"], point: ["Point", "#546E7A"],
+  line: ["Line", "#E65100"], area: ["Area", "#6A1B9A"]};
+const LINE_TYPES = [["Contact", "#1565C0"], ["Vein / reef", "#C62828"], ["Fault / shear", "#6A1B9A"], ["Dyke", "#2E7D32"], ["Trench", "#8D6E63"],
+  ["Track / road", "#616161"], ["Other line", "#00838F"]];
+const AREA_TYPES = [["Old working", "#8D6E63"], ["Outcrop", "#2E7D32"], ["Alteration zone", "#F9A825"], ["Gossan / ironstone", "#BF360C"],
+  ["Pit / excavation", "#5D4037"], ["Dump", "#757575"], ["Wet ground / vlei", "#0277BD"], ["Other area", "#00838F"]];
+const MEAS_COL = {"Vein": "#C62828", "Shear": "#6A1B9A", "Contact": "#1565C0", "Foliation": "#2E7D32", "Fault": "#E65100", "Banding / bedding": "#F9A825", "Joint": "#546E7A"};
 const ROCKS = ["Granite / gneiss", "Greenstone – basalt / metavolcanic", "Ultramafic / serpentinite", "Banded iron formation (BIF)",
   "Schist / phyllite", "Quartz vein", "Shear zone", "Dolerite / gabbro", "Pegmatite", "Sediment / Karoo", "Laterite / ferricrete",
   "Soil cover – no outcrop", "Other"];
@@ -200,9 +206,14 @@ function drawProject() {
   setTimeout(declutter, 0);
   drawRecords();
 }
+function shapeCol(r) { return ((r.kind === "line" ? LINE_TYPES : AREA_TYPES).find(t => t[0] === r.stype2) || [0, KIND[r.kind][1]])[1]; }
 function drawRecords() {
   G.recs.clearLayers();
-  S.records.filter(r => r.kind !== "check" && r.lat).forEach(r => L.circleMarker([r.lat, r.lon], {radius: 6, color: "#fff", weight: 2,
+  S.records.filter(r => (r.kind === "line" || r.kind === "area") && r.geom && r.geom.length > 1).forEach(r => {
+    const c = shapeCol(r), o = {color: c, weight: 4, opacity: .95, fillColor: c, fillOpacity: .2};
+    (r.kind === "line" ? L.polyline(r.geom, o) : L.polygon(r.geom, o)).on("click", e => { L.DomEvent.stop(e); if (!DR) openForm(r.kind, r); })
+      .bindTooltip(`${r.label || r.stype2}${r.size ? " · " + r.size : ""}`, {className: "lbl", sticky: true}).addTo(G.recs); });
+  S.records.filter(r => r.kind !== "check" && r.kind !== "line" && r.kind !== "area" && r.lat).forEach(r => L.circleMarker([r.lat, r.lon], {radius: 6, color: "#fff", weight: 2,
     fillColor: KIND[r.kind][1], fillOpacity: 1}).on("click", () => openForm(r.kind, r)).bindTooltip(r.label || KIND[r.kind][0], {className: "lbl", direction: "top"}).addTo(G.recs));
 }
 function fitClaim() {
@@ -436,15 +447,17 @@ const emptyMsg = () => `<div class="empty"><svg viewBox="0 0 24 24"><circle cx="
 function recRow(r) {
   const t = KIND[r.kind];
   const sub = r.kind === "check" ? r.status : r.kind === "sample" ? `${r.stype || ""}${r.target ? " · " + r.target : ""}`
-    : r.kind === "measure" ? `${r.mtype} ${r.strike ?? "?"}/${r.dip ?? "?"}${r.target ? " · " + r.target : ""}` : (r.wtype || r.ptype || r.notes || "");
+    : r.kind === "measure" ? `${r.mtype} ${r.strike ?? "?"}/${r.dip ?? "?"}${r.target ? " · " + r.target : ""}`
+    : r.kind === "line" || r.kind === "area" ? `${r.stype2 || ""}${r.size ? " · " + r.size : ""}` : (r.wtype || r.ptype || r.notes || "");
   return `<div class="it" data-rid="${esc(r.id)}"><div class="pill" style="background:${t[1]}">${esc(t[0][0])}</div><div class="grow"><div style="font-weight:600">${esc(r.label || t[0])}</div>
     <div class="mute" style="font-size:13px">${esc(sub)}</div></div><div class="mute" style="font-size:12px;text-align:right">${esc(r.time.slice(5))}${r.photos?.length ? `<br>${r.photos.length} photo` : ""}</div></div>`;
 }
 function renderRecords() {
   const el = $("#rlist");
   let rs = S.records.slice().sort((a, b) => (b.time > a.time ? 1 : -1));
-  if (S.rseg === "pt") rs = rs.filter(r => ["measure", "working", "peg", "point"].includes(r.kind)); else if (S.rseg) rs = rs.filter(r => r.kind === S.rseg);
+  if (S.rseg === "pt") rs = rs.filter(r => ["measure", "working", "peg", "point", "line", "area"].includes(r.kind)); else if (S.rseg) rs = rs.filter(r => r.kind === S.rseg);
   $("#rcount").textContent = `${S.records.length} in this project`;
+  const nm = S.records.filter(r => r.kind === "measure").length; $("#b-stereo").textContent = `📐 Stereonet of strike / dip (${nm})`; $("#b-stereo").disabled = !nm;
   el.innerHTML = rs.length ? rs.map(recRow).join("") : '<div class="empty mute">Nothing recorded yet.</div>';
   el.querySelectorAll("[data-rid]").forEach(b => b.onclick = () => { const r = S.records.find(x => x.id === b.dataset.rid); r && openForm(r.kind, r); });
 }
@@ -453,7 +466,8 @@ $$("[data-new]").forEach(b => b.onclick = () => openForm(b.dataset.new));
 // big tiles: what most people record first, with the target you are standing at offered at the top
 const TILES = [["sample", "🧪", "Sample", "rock, soil, channel"], ["measure", "📐", "Strike / dip", "vein, shear, contact"],
   ["point", "📷", "Photo or note", "anything else here"], ["working", "⛏️", "Old working", "shaft, pit, trench"],
-  ["peg", "📍", "Peg / beacon", "claim corners, collars"], ["check", "🎯", "Target check", "choose a target"]];
+  ["peg", "📍", "Peg / beacon", "claim corners, collars"], ["draw", "✏️", "Draw line or area", "contact, vein, old working"],
+  ["check", "🎯", "Target check", "choose a target"]];
 function tilesHTML() {
   const nt = S.me ? nearestTarget(S.me.lat, S.me.lon, 150) : null;
   const near = nt ? `<button class="tile main" data-k="check" data-t="${esc(nt[0])}"><span class="ic">🎯</span><span>Check target ${esc(nt[0])}<br><small>${fmtDist(nt[1])} from you – what is on the ground?</small></span></button>` : "";
@@ -461,9 +475,134 @@ function tilesHTML() {
     : !S.me ? '<div class="hint">Waiting for GPS – records are placed where you stand.</div>' : (!nt ? '<div class="hint">No target within 150 m. Records are placed where you stand.</div>' : "");
   return hint + `<div class="tiles">${near}${TILES.map(t => nt && t[0] === "check" ? [t[0], t[1], "Another target", "choose from the list"] : t).map(([k, ic, n, sub]) => `<button class="tile" data-k="${k}"><span class="ic">${ic}</span>${n}<small>${sub}</small></button>`).join("")}</div>`;
 }
-function wireTiles(el) { el.querySelectorAll("[data-k]").forEach(b => b.onclick = () => { if (!S.proj) { openProjects(); return; } openForm(b.dataset.k, null, b.dataset.t || null); }); }
+function wireTiles(el) { el.querySelectorAll("[data-k]").forEach(b => b.onclick = () => { if (!S.proj) { openProjects(); return; }
+  if (b.dataset.k === "draw") return chooseDraw(); openForm(b.dataset.k, null, b.dataset.t || null); }); }
 function pickNew() { openSheet(`<h2 style="margin:0 0 10px">Record here</h2>${tilesHTML()}`); wireTiles(sheetin); }
 function renderTiles() { const el = $("#rtiles"); if (!el) return; el.outerHTML = `<div id="rtiles">${tilesHTML()}</div>`; wireTiles($("#rtiles")); }
+
+// ------------------------------------------------------------------ drawing lines and areas on the map
+let DR = null;
+function shapeMetres(kind, g) {
+  if (!g || g.length < 2) return 0;
+  if (kind === "line") { let d = 0; for (let i = 1; i < g.length; i++) d += map.distance(g[i - 1], g[i]); return d; }
+  if (g.length < 3) return 0;
+  const z = Math.floor((g[0][1] + 180) / 6) + 1, U = g.map(p => ll2utm(p[0], p[1], z));
+  let a = 0; for (let i = 0; i < U.length; i++) { const [x1, y1] = U[i], [x2, y2] = U[(i + 1) % U.length]; a += x1 * y2 - x2 * y1; }
+  return Math.abs(a) / 2;
+}
+function shapeSize(kind, g) {
+  const m = shapeMetres(kind, g);
+  if (kind === "line") return m >= 1000 ? (m / 1000).toFixed(2) + " km" : Math.round(m) + " m";
+  return m >= 1e4 ? (m / 1e4).toFixed(2) + " ha" : Math.round(m) + " m²";
+}
+function chooseDraw() {
+  openSheet(`<h2 style="margin:0 0 6px">Draw on the map</h2>
+    <p class="mute" style="margin-top:0">Tap the map to place points, or walk along it and press <b>Where I stand</b> at each bend.</p>
+    <div class="tiles"><button class="tile" id="dw-line"><span class="ic">〰️</span>Line<small>contact, vein, fault, dyke, trench, track</small></button>
+    <button class="tile" id="dw-area"><span class="ic">⬠</span>Area<small>old working, outcrop, alteration, dump, pit</small></button></div>`);
+  $("#dw-line").onclick = () => { closeSheet(); startDraw("line"); };
+  $("#dw-area").onclick = () => { closeSheet(); startDraw("area"); };
+}
+function startDraw(kind, rec = null) {
+  if (!S.proj) { openProjects(); return; }
+  stopDraw(true);
+  show("map");
+  DR = {kind, rec, pts: rec && rec.geom ? rec.geom.map(p => [p[0], p[1]]) : [], lay: L.layerGroup().addTo(map)};
+  document.body.classList.add("drawing"); $("#drawbar").hidden = false;
+  map.on("click", drawClick); startGPS(); drawUpdate();
+  if (DR.pts.length) map.fitBounds(L.latLngBounds(DR.pts).pad(0.4));
+}
+function drawClick(e) { if (!DR) return; DR.pts.push([e.latlng.lat, e.latlng.lng]); drawUpdate(); }
+function drawUpdate() {
+  if (!DR) return;
+  DR.lay.clearLayers();
+  const c = DR.kind === "line" ? "#E65100" : "#6A1B9A", o = {color: c, weight: 4, dashArray: "8 6", fillColor: c, fillOpacity: .15};
+  if (DR.pts.length > 1) (DR.kind === "line" ? L.polyline(DR.pts, o) : L.polygon(DR.pts, o)).addTo(DR.lay);
+  DR.pts.forEach((p, i) => L.circleMarker(p, {radius: i === DR.pts.length - 1 ? 8 : 6, color: "#fff", weight: 2, fillColor: c, fillOpacity: 1}).addTo(DR.lay));
+  const need = DR.kind === "line" ? 2 : 3, n = DR.pts.length;
+  $("#dmsg").innerHTML = `<b>${DR.kind === "line" ? "Line" : "Area"}</b> · ${n} point${n === 1 ? "" : "s"}${n >= need ? " · " + shapeSize(DR.kind, DR.pts) : ""}<br>
+    <span class="mute">${n < need ? `Tap the map to add points (at least ${need}).` : "Add more points, or press Finish."}</span>`;
+  $("#d-done").disabled = n < need; $("#d-undo").disabled = !n;
+}
+function stopDraw(quiet) {
+  if (!DR) return;
+  map.off("click", drawClick); map.removeLayer(DR.lay); DR = null;
+  document.body.classList.remove("drawing"); $("#drawbar").hidden = true;
+  if (!quiet) toast("Drawing cancelled");
+}
+$("#d-here").onclick = () => { if (!DR) return; if (!S.me) return toast("No GPS fix yet"); DR.pts.push([S.me.lat, S.me.lon]); drawUpdate();
+  if (S.me.acc > 15) toast(`GPS ±${Math.round(S.me.acc)} m – wait for a better fix for precise mapping`); };
+$("#d-undo").onclick = () => { if (DR && DR.pts.length) { DR.pts.pop(); drawUpdate(); } };
+$("#d-cancel").onclick = () => stopDraw(false);
+$("#d-done").onclick = () => { if (!DR) return; const {kind, rec, pts} = DR; stopDraw(true);
+  openForm(kind, Object.assign({}, rec || {}, {geom: pts})); };
+
+// ------------------------------------------------------------------ stereonet (equal-area, lower hemisphere) and rose diagram
+function planeOf(m) { const dd = m.ddir != null ? m.ddir : (m.strike + 90) % 360; return {dd: (dd + 360) % 360, dip: Math.max(0, Math.min(90, m.dip))}; }
+const RAD = Math.PI / 180;
+function vecTP(trend, plunge) { return [Math.cos(plunge * RAD) * Math.cos(trend * RAD), Math.cos(plunge * RAD) * Math.sin(trend * RAD), Math.sin(plunge * RAD)]; }
+function tpVec(v) { let [n, e, d] = v; if (d < 0) { n = -n; e = -e; d = -d; } const l = Math.hypot(n, e, d) || 1;
+  return [((Math.atan2(e, n) / RAD) + 360) % 360, Math.asin(Math.min(1, d / l)) / RAD]; }
+function proj(trend, plunge, R) { const r = R * Math.SQRT2 * Math.sin((90 - plunge) * RAD / 2); return [r * Math.sin(trend * RAD), -r * Math.cos(trend * RAD)]; }
+function meanPlane(ms) {
+  const P = ms.map(m => { const p = planeOf(m); return vecTP(p.dd + 180, 90 - p.dip); });
+  let s = [0, 0, 0];
+  for (let k = 0; k < 2; k++) { const ref = k ? s.slice() : P[0]; s = [0, 0, 0];
+    P.forEach(v => { const f = (v[0] * ref[0] + v[1] * ref[1] + v[2] * ref[2]) < 0 ? -1 : 1; s = s.map((x, i) => x + f * v[i]); }); }
+  const R_ = Math.hypot(...s) / P.length, [t, pl] = tpVec(s);
+  return {dd: Math.round((t + 180) % 360), dip: Math.round(90 - pl), strike: Math.round((t + 90) % 360), R: R_};
+}
+const DIRS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"], dirTxt = a => DIRS[Math.round(((a % 360) + 360) % 360 / 45) % 8];
+function openStereonet() {
+  const all = S.records.filter(r => r.kind === "measure" && Number.isFinite(r.strike) && Number.isFinite(r.dip));
+  if (!all.length) { toast("No strike/dip measurements in this project yet"); return; }
+  const types = [...new Set(all.map(r => r.mtype))];
+  const st = {on: new Set(types), planes: true, tgt: ""};
+  const draw = () => {
+    const ms = all.filter(m => st.on.has(m.mtype) && (!st.tgt || m.target === st.tgt));
+    const R = 140, C = 150; let svg = `<svg viewBox="0 -14 300 316" style="width:100%;max-width:340px;display:block;margin:0 auto">
+      <circle cx="${C}" cy="${C}" r="${R}" fill="var(--card)" stroke="currentColor" stroke-width="1.2"/>
+      <line x1="${C}" y1="${C - R - 6}" x2="${C}" y2="${C - R + 6}" stroke="currentColor"/><text x="${C}" y="${C - R - 9}" text-anchor="middle" font-size="12" fill="currentColor">N</text>
+      <line x1="${C - 5}" y1="${C}" x2="${C + 5}" y2="${C}" stroke="currentColor" opacity=".5"/><line x1="${C}" y1="${C - 5}" x2="${C}" y2="${C + 5}" stroke="currentColor" opacity=".5"/>`;
+    ms.forEach(m => { const p = planeOf(m), col = MEAS_COL[m.mtype] || "#546E7A";
+      if (st.planes) { const s0 = (p.dd - 90) * RAD, vs = [Math.cos(s0), Math.sin(s0), 0], vd = vecTP(p.dd, p.dip); let d = "";
+        for (let i = 0; i <= 36; i++) { const a = i * 5 * RAD, v = vs.map((x, k) => Math.cos(a) * x + Math.sin(a) * vd[k]); const [t, pl] = tpVec(v); const [x, y] = proj(t, pl, R);
+          d += (i ? "L" : "M") + (C + x).toFixed(1) + " " + (C + y).toFixed(1); }
+        svg += `<path d="${d}" fill="none" stroke="${col}" stroke-width="1.3" opacity=".75"/>`; }
+      const [x, y] = proj(p.dd + 180, 90 - p.dip, R); svg += `<circle cx="${(C + x).toFixed(1)}" cy="${(C + y).toFixed(1)}" r="4" fill="${col}" stroke="#fff" stroke-width="1"/>`; });
+    const means = types.filter(t => st.on.has(t)).map(t => [t, ms.filter(m => m.mtype === t)]).filter(([, a]) => a.length);
+    means.forEach(([t, a]) => { if (a.length < 2) return; const mp = meanPlane(a), [x, y] = proj(mp.dd + 180, 90 - mp.dip, R);
+      svg += `<text x="${(C + x).toFixed(1)}" y="${(C + y + 5).toFixed(1)}" text-anchor="middle" font-size="16" fill="${MEAS_COL[t] || "#546E7A"}" stroke="#fff" stroke-width=".6">★</text>`; });
+    svg += "</svg>";
+    // rose of strikes (both ends), 10° petals
+    const bins = new Array(18).fill(0); ms.forEach(m => bins[Math.floor(((m.strike % 180) + 180) % 180 / 10) % 18]++);
+    const mx = Math.max(1, ...bins), RR = 70, CC = 80; let rose = `<svg viewBox="0 0 160 160" style="width:150px;display:block;margin:0 auto">
+      <circle cx="${CC}" cy="${CC}" r="${RR}" fill="none" stroke="currentColor" opacity=".35"/><text x="${CC}" y="8" text-anchor="middle" font-size="10" fill="currentColor">N</text>`;
+    bins.forEach((b, i) => { if (!b) return; const r = RR * Math.sqrt(b / mx);
+      [0, 180].forEach(off => { const a1 = (i * 10 + off) * RAD, a2 = ((i + 1) * 10 + off) * RAD;
+        rose += `<path d="M${CC} ${CC}L${(CC + r * Math.sin(a1)).toFixed(1)} ${(CC - r * Math.cos(a1)).toFixed(1)}A${r.toFixed(1)} ${r.toFixed(1)} 0 0 1 ${(CC + r * Math.sin(a2)).toFixed(1)} ${(CC - r * Math.cos(a2)).toFixed(1)}Z" fill="#1F3864" opacity=".75"/>`; }); });
+    rose += "</svg>";
+    const tg = [...new Set(all.map(m => m.target).filter(Boolean))];
+    sheetin.querySelector("#sn-body").innerHTML = `${svg}
+      <div class="mute" style="font-size:12px;text-align:center;margin:2px 0 8px">Lower hemisphere, equal area · dots = poles${st.planes ? ", lines = planes" : ""} · ★ = mean of a type</div>
+      <div class="list">${means.map(([t, a]) => { const mp = meanPlane(a);
+        return `<div class="opt" style="cursor:default"><span class="ic" style="color:${MEAS_COL[t] || "#546E7A"}">●</span><div class="grow"><b>${esc(t)}</b> <span class="mute">(${a.length})</span>
+          <div style="font-size:14px">${a.length > 1 ? `mean strike ${String(mp.strike).padStart(3, "0")}°, dip ${mp.dip}° ${dirTxt(mp.dd)} <span class="mute">(dip direction ${String(mp.dd).padStart(3, "0")}°${mp.R < .8 ? ", spread out" : ""})</span>`
+            : `strike ${Math.round(a[0].strike)}°, dip ${Math.round(a[0].dip)}° ${dirTxt(planeOf(a[0]).dd)}`}</div></div></div>`; }).join("")}</div>
+      <div style="display:flex;align-items:center;gap:12px;margin-top:10px">${rose}<div class="mute" style="font-size:13px">Rose of strikes (${ms.length}), 10° petals.
+        ${ms.length > 2 ? `Main trend about <b>${String(Math.round(circMeanStrike(ms.map(m => m.strike)))).padStart(3, "0")}°</b>.` : ""}</div></div>
+      ${tg.length ? `<label class="f">Show</label><select id="sn-t"><option value="">All targets and points</option>${tg.map(t => `<option ${t === st.tgt ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>` : ""}`;
+    const sel = $("#sn-t"); if (sel) sel.onchange = () => { st.tgt = sel.value; draw(); };
+  };
+  openSheet(`<h2 style="margin:0 0 6px">Stereonet</h2>
+    <div class="chips" id="sn-ty">${types.map(t => `<label><input type="checkbox" value="${esc(t)}" checked><span style="border-color:${MEAS_COL[t] || "#546E7A"}">${esc(t)}</span></label>`).join("")}
+      <label><input type="checkbox" id="sn-pl" checked><span>Planes</span></label></div>
+    <div id="sn-body"></div>`);
+  sheetin.querySelectorAll("#sn-ty input[value]").forEach(c => c.onchange = () => { c.checked ? st.on.add(c.value) : st.on.delete(c.value); draw(); });
+  $("#sn-pl").onchange = e => { st.planes = e.target.checked; draw(); };
+  draw();
+}
+$("#b-stereo").onclick = openStereonet;
 
 function nearestTarget(lat, lon, max = 250) {
   if (!S.proj || lat == null) return null;
@@ -617,6 +756,12 @@ function openForm(kind, r = null, target = null, collar = null) {
   } else if (kind === "peg") {
     body = `<label class="f">Type</label><select id="f-ptype">${opt(PEG_TYPES, r.ptype || (collar ? "Drill collar peg" : "Claim beacon"))}</select>
       <label class="f">Name</label><input id="f-name" value="${esc(r.label || collar || "")}" placeholder="e.g. Beacon A, PB01-B, T03-DH03">`;
+  } else if (kind === "line" || kind === "area") {
+    const TY = kind === "line" ? LINE_TYPES : AREA_TYPES;
+    body = `<div class="hint">${kind === "line" ? "Line" : "Area"} with ${(r.geom || []).length} points · <b>${esc(shapeSize(kind, r.geom || []))}</b>
+        <button type="button" class="btn sm" id="f-reshape" style="float:right;margin-top:-4px">Change shape</button></div>
+      <label class="f">What is it?</label><select id="f-stype2">${opt(TY.map(t => t[0]), r.stype2 || TY[0][0])}</select>
+      <label class="f">Name</label><input id="f-name" value="${esc(r.label && r.label !== r.stype2 ? r.label : "")}" placeholder="${kind === "line" ? "e.g. Main reef, granite contact" : "e.g. Old workings north, quartz outcrop"}">` + targetSelect(target);
   } else {
     body = `<label class="f">Name</label><input id="f-name" value="${esc(r.label || "")}" placeholder="e.g. outcrop, gossan, access track">`;
   }
@@ -624,12 +769,13 @@ function openForm(kind, r = null, target = null, collar = null) {
   body = body.replace("__PHOTOS__", ph);
   openSheet(`<h2>${esc(KIND[kind][0])}${isNew ? "" : " – edit"}</h2>${body}${hasP ? "" : ph}
     <label class="f">Notes</label><textarea id="f-notes" placeholder="What you see, in your own words">${esc(r.notes || "")}</textarea>
-    <details class="more"${kind === "peg" || (!S.me && r.lat == null) ? " open" : ""}><summary>Position: ${formPosLabel(r)}</summary>${posBlock(r)}</details>
+    ${kind === "line" || kind === "area" ? `<div hidden>${posBlock(r)}</div>` : `<details class="more"${kind === "peg" || (!S.me && r.lat == null) ? " open" : ""}><summary>Position: ${formPosLabel(r)}</summary>${posBlock(r)}</details>`}
     <div class="savebar"><button class="btn pri grow" id="f-save">Save</button><button class="btn" id="f-cancel">Cancel</button>${isNew ? "" : '<button class="btn warn" id="f-del">Delete</button>'}</div>`);
   sheetin.querySelectorAll("[data-st]").forEach(b => b.onclick = () => { $("#f-status").value = b.dataset.st;
     sheetin.querySelectorAll("[data-st]").forEach(x => x.classList.toggle("pick", x === b)); });
   wirePos(isNew ? null : r);
   wirePhotos(r);
+  const rs_ = $("#f-reshape"); if (rs_) rs_.onclick = () => { closeSheet(); startDraw(kind, r); };
   const sk = $("#f-strike"), dd = $("#f-ddir");
   if (sk && dd) sk.oninput = () => { const s = parseFloat(sk.value); if (Number.isFinite(s) && !dd.dataset.touched) dd.value = Math.round((s + 90) % 360); };
   if (dd) dd.oninput = () => dd.dataset.touched = "1";
@@ -652,6 +798,12 @@ function openForm(kind, r = null, target = null, collar = null) {
     if (kind === "working") Object.assign(rec, {wtype: v("f-wtype"), depth: n("f-depth"), strike: n("f-strike"), label: v("f-name") || v("f-wtype")});
     if (kind === "peg") Object.assign(rec, {ptype: v("f-ptype"), label: v("f-name") || v("f-ptype")});
     if (kind === "point") rec.label = v("f-name") || "Point";
+    if (kind === "line" || kind === "area") {
+      const g = r.geom || []; if (g.length < (kind === "line" ? 2 : 3)) return toast("The shape needs more points");
+      const c = g.reduce((a, p) => [a[0] + p[0] / g.length, a[1] + p[1] / g.length], [0, 0]);
+      Object.assign(rec, {geom: g, lat: c[0], lon: c[1], acc: null, stype2: v("f-stype2"), size: shapeSize(kind, g)});
+      rec.label = v("f-name") || rec.stype2;
+    }
     if (rec.lat == null && kind !== "check") return toast("No position yet – wait for GPS or press Use GPS now");
     await DB.put("records", rec); await loadRecords(); closeSheet(); toast("Saved on the phone");
     markDirty(rec.project);
@@ -1149,7 +1301,15 @@ async function buildZip(P = S.proj, R = S.records) {
     const type = r.kind === "working" ? (r.wtype === "Drill hole (as found)" ? "hole" : "working: " + r.wtype.toLowerCase()) : "peg: " + r.ptype.toLowerCase().replace(/drill /g, "").replace(/\bholes?\b/g, "");
     return {"Hole ID": r.label, Easting: x?.toFixed(1), Northing: y?.toFixed(1), Type: type, Note: [r.notes, r.depth ? `${r.depth} m` : "", r.strike != null ? `reef strike ${r.strike}°` : "", `GPS ±${Math.round(r.acc || 0)} m`].filter(Boolean).join("; ")}; });
   z.file("design/Existing_holes_from_phone.csv", toCSV(["Hole ID", "Easting", "Northing", "Type", "Note"], ex));
-  const feats = R.filter(r => r.lat != null).map(r => ({type: "Feature", geometry: {type: "Point", coordinates: [+r.lon.toFixed(7), +r.lat.toFixed(7)]},
+  const shapes = R.filter(r => (r.kind === "line" || r.kind === "area") && r.geom && r.geom.length > 1).map(r => {
+    const co = r.geom.map(p => [+p[1].toFixed(7), +p[0].toFixed(7)]);
+    const m = shapeMetres(r.kind, r.geom);
+    return {type: "Feature", geometry: r.kind === "line" ? {type: "LineString", coordinates: co} : {type: "Polygon", coordinates: [co.concat([co[0]])]},
+      properties: {id: r.id, name: r.label || r.stype2, type: r.stype2, kind: r.kind, color: shapeCol(r), size: r.size || "",
+        length_m: r.kind === "line" ? Math.round(m) : "", area_ha: r.kind === "area" ? +(m / 1e4).toFixed(3) : "", target: r.target || "",
+        notes: r.notes || "", photos: (r.photos || []).map(p => `photos/${p}.jpg`).join("; "), by: r.by || "", date: r.time}}; });
+  z.file("edits/Phone_lines_areas.geojson", JSON.stringify({type: "FeatureCollection", name: "Field mapping (lines and areas)", features: shapes}, null, 1));
+  const feats = R.filter(r => r.lat != null && r.kind !== "line" && r.kind !== "area").map(r => ({type: "Feature", geometry: {type: "Point", coordinates: [+r.lon.toFixed(7), +r.lat.toFixed(7)]},
     properties: {name: r.label || KIND[r.kind][0], type: KIND[r.kind][0], target: r.target || "", status: r.status || "", sample: r.sid || "",
       detail: r.mtype ? `${r.mtype} ${r.strike}/${r.dip}` : (r.wtype || r.ptype || r.stype || ""), notes: r.notes || "", gps_m: Math.round(r.acc || 0), by: r.by || "", date: r.time}}));
   z.file("edits/Phone_field_points.geojson", JSON.stringify({type: "FeatureCollection", name: "Phone field points", features: feats}, null, 1));
