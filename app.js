@@ -1,6 +1,7 @@
 /* Tapeza Field 1.0 – field companion for Tapeza. Works offline; records stay on the phone until sent. */
 {
-const VERSION = "1.8.0";
+// Tapeza Field – © 2026 Martin January (martinjanuary@gmail.com). All rights reserved.
+const VERSION = "1.8.1";
 document.addEventListener("DOMContentLoaded", () => { const v = document.getElementById("appver"); if (v) v.textContent = VERSION; });
 setTimeout(() => { const v = document.getElementById("appver"); if (v) v.textContent = VERSION; }, 0);
 const $ = s => document.querySelector(s);

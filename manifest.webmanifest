@@ -1,16 +1,29 @@
 {
-  "name": "Tapeza Field",
-  "short_name": "Tapeza",
-  "description": "Field companion for Tapeza: walk to targets and drill collars, record field checks, samples, pegs and old workings, and send them back to Tapeza.",
-  "start_url": "./index.html",
-  "scope": "./",
-  "display": "standalone",
-  "orientation": "portrait",
-  "background_color": "#1F3864",
-  "theme_color": "#1F3864",
-  "icons": [
-    {"src": "icon-192.png", "sizes": "192x192", "type": "image/png"},
-    {"src": "icon-512.png", "sizes": "512x512", "type": "image/png"},
-    {"src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
-  ]
+ "name": "Tapeza Field",
+ "short_name": "Tapeza",
+ "description": "Field checks of Tapeza exploration targets. Developed by Martin January.",
+ "start_url": "./index.html",
+ "scope": "./",
+ "display": "standalone",
+ "orientation": "portrait",
+ "background_color": "#1F3864",
+ "theme_color": "#1F3864",
+ "icons": [
+  {
+   "src": "icon-192.png",
+   "sizes": "192x192",
+   "type": "image/png"
+  },
+  {
+   "src": "icon-512.png",
+   "sizes": "512x512",
+   "type": "image/png"
+  },
+  {
+   "src": "icon-maskable-512.png",
+   "sizes": "512x512",
+   "type": "image/png",
+   "purpose": "maskable"
+  }
+ ]
 }
