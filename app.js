@@ -1,7 +1,7 @@
 /* Tapeza Field 1.0 – field companion for Tapeza. Works offline; records stay on the phone until sent. */
 {
 // Tapeza Field – © 2026 Martin January (martinjanuary@gmail.com). All rights reserved.
-const VERSION = "2.6.0";
+const VERSION = "2.8.0";
 document.addEventListener("DOMContentLoaded", () => { const v = document.getElementById("appver"); if (v) v.textContent = VERSION; });
 setTimeout(() => { const v = document.getElementById("appver"); if (v) v.textContent = VERSION; }, 0);
 const $ = s => document.querySelector(s);
@@ -313,8 +313,8 @@ async function renderHome() {
     ${next.length ? `<section class="card hnext"><div class="hrow" style="align-items:baseline"><b class="grow">Next to check</b><a href="#" id="h-all">All targets ›</a></div>
       ${next.map(x => `<div class="hrow hnrow" data-ht="${esc(x.t.id)}"><span class="hnum" style="background:${PCOL[x.t.priority] || "#999"}">${esc(String(x.t.id).replace(/^T/, ""))}</span>
         <span class="grow"><b>${esc(x.t.id)}</b> · Priority ${esc(x.t.priority)}</span><span class="mute" style="font-size:13px">${x.d != null ? fmtDist(x.d) : ""}</span></div>`).join("")}</section>` : ""}
-    <div class="hgrid4"><button id="h-msg">💬<span>Messages${unread ? ` <b class="hbadge">${unread}</b>` : ""}</span></button><button id="h-plan">🧭<span>Route plan</span></button>
-      <button id="h-svy">📡<span>Survey lines</span></button><button id="h-rep">📄<span>Reports</span></button></div>
+    <div class="hgrid4"><button id="h-ask">🤖<span>Ask Tapeza</span></button><button id="h-msg">💬<span>Messages${unread ? ` <b class="hbadge">${unread}</b>` : ""}</span></button>
+      <button id="h-plan">🧭<span>Route plan</span></button><button id="h-svy">📡<span>Survey lines</span></button></div>
     ${dirty ? `<div class="hwait"><span class="grow"><b>Records</b> waiting to send</span><button id="h-send">Send now</button></div>` : ""}
   </div>`;
   const on = (id, f) => { const b = $(id); if (b) b.onclick = f; };
@@ -322,7 +322,7 @@ async function renderHome() {
   on("#h-rec", () => show("record")); on("#h-go", () => nb ? goTo("t", nb.t.id) : show("targets"));
   on("#h-all", e => { e.preventDefault(); show("targets"); }); on("#h-msg", openChats); on("#h-msgtop", openChats);
   on("#h-plan", () => { show("targets"); planSheet(); }); on("#h-svy", () => openSurvey()); on("#h-rep", () => openReports());
-  on("#h-send", () => sendToLaptop(true).then(renderHome)); on("#h-adm", openAdmin);
+  on("#h-send", () => sendToLaptop(true).then(renderHome)); on("#h-adm", openAdmin); on("#h-ask", openAsk);
   $$("#homebox [data-ht]").forEach(r => r.onclick = () => showItem("t", r.dataset.ht));
 }
 setInterval(() => { if ($("#v-home").classList.contains("on") && !sheet.classList.contains("on")) renderHome(); }, 15000);
@@ -338,8 +338,8 @@ function openMenu() {
       <div class="hrow" style="margin-top:12px"><div class="dav">${esc(ini || "TF")}</div><div><div style="font-weight:600">${esc(who)}</div>
       <div style="font-size:12.5px;color:#C9D3E6">${admin ? "Administrator · " : ""}${ps.length} project${ps.length === 1 ? "" : "s"}</div></div></div></div>
     <div class="dnav">
-      ${admin ? it("admin", "🛡", "Administrator", adminCount() ? `<span class="mbadge">${adminCount()}</span>` : "") : ""}${it("home", "🏠", "Home")}${it("map", "🗺", "Map")}${it("targets", "🎯", "Targets")}${it("record", "✏️", "Record and my records")}
-      ${hd("Field work")}${it("plan", "🧭", "Plan the shortest route")}${it("survey", "📡", "Geophysics survey lines")}${it("ruler", "📏", "Ruler")}
+      ${admin ? it("admin", "🛡", "Administrator", adminCount() ? `<span class="mbadge">${adminCount()}</span>` : "") : ""}${it("ask", "🤖", "Ask Tapeza")}${it("home", "🏠", "Home")}${it("map", "🗺", "Map")}${it("targets", "🎯", "Targets")}${it("record", "✏️", "Record and my records")}
+      ${hd("Field work")}${it("plan", "🧭", "Plan the shortest route")}${it("peg", "📌", "Discovery peg – request a run")}${it("survey", "📡", "Geophysics survey lines")}${it("ruler", "📏", "Ruler")}
       ${it("stereo", "◎", "Stereonet of strike / dip")}${it("geo", "🪨", "Geology maps")}${it("offline", "⬇️", "Maps for offline use")}
       ${hd("Projects and team")}${it("projects", "📁", "Projects")}${it("send", "📤", "Send to the laptop", dirty ? `<span class="mbadge y">${dirty}</span>` : "")}
       ${it("msg", "💬", "Messages", unread ? `<span class="mbadge">${unread}</span>` : "")}${it("reports", "📄", "Reports")}${admin ? it("invite", "✉️", "Invite someone") + it("approve", "✅", "Approve an access request") : it("share", "🔗", "Share the app link")}
@@ -349,8 +349,8 @@ function openMenu() {
   const D = $("#drawer"); D.classList.add("on"); const close = () => D.classList.remove("on");
   $("#dback").onclick = close; $("#dx").onclick = close;
   $("#d-user").onclick = e => { e.preventDefault(); close(); show("send"); toast("Sign out at the bottom of the project list, then sign in as the other person", 5000); };
-  const go = {admin: () => openAdmin(), home: () => show("home"), map: () => show("map"), targets: () => show("targets"), record: () => show("record"), plan: () => { show("targets"); planSheet(); },
-    survey: () => openSurvey(), ruler: () => { show("map"); openRuler(); }, stereo: () => openStereonet(), geo: () => { show("map"); openGeology(); },
+  const go = {admin: () => openAdmin(), ask: () => openAsk(), home: () => show("home"), map: () => show("map"), targets: () => show("targets"), record: () => show("record"), plan: () => { show("targets"); planSheet(); },
+    peg: () => { startGPS(); openPeg(); }, survey: () => openSurvey(), ruler: () => { show("map"); openRuler(); }, stereo: () => openStereonet(), geo: () => { show("map"); openGeology(); },
     offline: () => { show("help"); setTimeout(() => { const c = [...$$("#v-help .card")].find(x => /offline/i.test(x.textContent)); if (c) c.scrollIntoView({block: "start"}); }, 50); },
     projects: () => show("send"), send: () => { show("send"); sendToLaptop(true); }, msg: () => openChats(), reports: () => openReports(),
     invite: () => openInvite(), approve: () => openApprove(""), share: () => shareAppLink(), settings: () => show("help"), help: () => $("#b-guide").click()};
@@ -1700,6 +1700,37 @@ async function sendChat(t) {
   } catch (e) { toast("Not sent: " + e.message); } finally { $("#chatgo").disabled = false; }
 }
 $("#b-msg").onclick = openChats;
+// ---- a discovery peg: one point (GPS or tapped on the map) sent to the administrator as a request for a Tapeza run
+function openPeg(pt) {
+  const p = pt || (S.me ? {lat: S.me.lat, lon: S.me.lon, acc: S.me.acc, src: "GPS"} : null);
+  openSheet(`<h2 style="margin:0 0 6px">Discovery peg – request a run</h2>
+    <div class="mute" style="font-size:13.5px;margin-bottom:10px">Tapeza runs on a block round this point. The request goes to Martin, who starts the run.</div>
+    <div class="card" style="padding:10px"><b>Point</b><div id="pegpt" style="margin-top:4px">${p ? `${coordTxt(p.lat, p.lon)}<div class="mute" style="font-size:12.5px">${p.src}${p.acc ? ` ± ${Math.round(p.acc)} m` : ""}</div>` : "No GPS fix yet"}</div>
+      <div style="display:flex;gap:8px;margin-top:8px"><button class="btn sm" id="peggps">📍 Use my position</button><button class="btn sm" id="pegmap">🗺 Tap on the map</button></div></div>
+    <label style="display:block;margin-top:10px">Block size <select id="pegsize"><option value="500">500 m</option><option value="1000" selected>1 km</option><option value="2000">2 km</option></select></label>
+    <label style="display:block;margin-top:10px">Note (optional)<input id="pegnote" placeholder="e.g. quartz vein with old pits" style="width:100%"></label>
+    <button class="btn" id="peggo" style="margin-top:12px;width:100%" ${p ? "" : "disabled"}>Send the run request</button>`);
+  $("#peggps").onclick = () => { if (!S.me) { startGPS(); return toast("Waiting for a GPS fix…"); } openPeg({lat: S.me.lat, lon: S.me.lon, acc: S.me.acc, src: "GPS"}); };
+  $("#pegmap").onclick = () => { closeSheet(); show("map"); toast("Tap the peg position on the map", 4000);
+    map.once("click", e => openPeg({lat: e.latlng.lat, lon: e.latlng.lng, src: "tapped on the map"})); };
+  if (p) $("#peggo").onclick = () => sendPeg(p, +$("#pegsize").value, $("#pegnote").value.trim());
+}
+async function sendPeg(p, size, note) {
+  const c = inboxCfg(), T = chatThreads(), t = T[0];
+  if (!c || !t) return toast("Messages are not set up on this phone yet");
+  if (!navigator.onLine) return toast("No signal – try again when online");
+  const me = LS.get("syncuid", ""), at = nowStamp();
+  const m = {from: me, name: me === "admin" ? (settings.name || "Martin January") + " (administrator)" : (LS.get("syncuser", "") || settings.name || "Field user"),
+    text: `Discovery peg at ${p.lat.toFixed(6)}, ${p.lon.toFixed(6)} – run Tapeza on it (${size} m block).${note ? " " + note.slice(0, 300) : ""}`,
+    kind: "message", at, project: t.id.startsWith("p-") ? t.title : "", pos: [+p.lat.toFixed(6), +p.lon.toFixed(6), Math.round(p.acc || 0)]};
+  const name = new Date().toISOString().replace(/\D/g, "").slice(0, 14) + "_" + me + "_" + uid() + ".tpz";
+  try { const body = await lockForLaptop(new TextEncoder().encode(JSON.stringify(m)), t.key);
+    const r = await fetch(`https://api.github.com/repos/${c.repo}/contents/chat/${t.id}/${name}`, {method: "PUT",
+      headers: {"Authorization": "Bearer " + c.token, "Accept": "application/vnd.github+json"}, body: JSON.stringify({message: "Run request", content: b64(body)})});
+    if (!r.ok) throw new Error("not accepted (" + r.status + ")");
+    const d = chatStore(t.id); d.msgs[name] = m; LS.set("chat_" + t.id, d); closeSheet(); toast("Run request sent to Martin", 3500);
+  } catch (e) { toast("Not sent: " + e.message); }
+}
 function linkify(h) { return h.replace(/(https:\/\/[^\s<]+)/g, u => `<a href="${u}" target="_blank" rel="noopener">${u.includes("google.com/maps") ? "Open in Google Maps" : u}</a>`); }
 let routeLayer = null;
 function showRoute(g) {
@@ -1859,6 +1890,105 @@ function openAdmin() {
       catch (e) { toast("Not sent: " + e.message); $("#pp-ok").disabled = false; } };
   });
 }
+// ---- Ask Tapeza on the phone: answers at once from this phone's copy of the project (works offline); the rest goes to the laptop's assistant
+const ASK = {log: []};
+const KBSTOP = new Set("a an the is are was were be to of in on at for and or i we you it this that what which who how when where do does did can could should would will there their my our your me us please hi hello ok thanks tell show give find".split(" "));
+const kbWords = t => new Set(String(t).toLowerCase().match(/[a-z0-9]+/g)?.filter(w => w.length > 1 && !KBSTOP.has(w)) || []);
+const kbTids = t => [...new Set((String(t).toLowerCase().match(/\bt\s?0*\d{1,3}\b/g) || []).map(x => "t" + +x.replace(/\D/g, "")))].sort().join();
+function kbVerified(q, P) {                              // an answer the administrator verified (what Ask Tapeza has learned)
+  const a = kbWords(q); let best = null;
+  for (const it of LS.get("kb", [])) {
+    if (it.project && P && it.project !== P.name && it.project !== (P.remote || {}).id) continue;
+    if (kbTids(q) !== kbTids(it.q)) continue;
+    const b = kbWords(it.q), inter = [...a].filter(x => b.has(x)).length, s = inter / new Set([...a, ...b]).size;
+    if (s >= 0.5 && (!best || s > best.s)) best = {s, it};
+  }
+  return best && best.it;
+}
+async function askFeedback(x, vote, correction) {
+  const P = S.proj, cmd = {cmd: "feedback", q: x.q, a: x.a, vote, project: P ? P.name : "", correction: correction || ""};
+  try { if (!inboxCfg() || !navigator.onLine) throw new Error("offline"); await sendCmd(cmd, "Feedback on an answer"); toast(vote > 0 ? "Thanks – kept as a good answer" : correction ? "Correction sent – it becomes the verified answer" : "Marked wrong – the laptop will look again", 3000); }
+  catch (e) { const Q = LS.get("fbq", []); Q.push(cmd); LS.set("fbq", Q); toast("Saved – sent when there is signal", 2500); }
+  const L = LS.get("cmds", []); if (L.length && L[0].label === "Feedback on an answer") { L.shift(); LS.set("cmds", L); }   // not a task for the Administrator page
+}
+setInterval(async () => { const Q = LS.get("fbq", []); if (!Q.length || !navigator.onLine || !inboxCfg()) return;
+  try { await sendCmd(Q[0], "Feedback on an answer"); Q.shift(); LS.set("fbq", Q); const L = LS.get("cmds", []); if (L.length && L[0].label === "Feedback on an answer") { L.shift(); LS.set("cmds", L); } } catch (e) {} }, 60000);
+function askLocal(q) {
+  const P = S.proj, low = q.toLowerCase(), me = S.me ? [S.me.lat, S.me.lon] : null;
+  const kv = kbVerified(q, P);
+  if (kv) return {a: `${kv.a}\n\nVerified answer – ${kv.by || "Martin January"}, ${kv.at || ""}`};
+  const src = P ? `Source: this phone's copy of ${P.name}${P.received ? " (" + String(P.received).slice(0, 10) + ")" : ""}` : "";
+  const dist = t => me ? distBrg(me, [t.lat, t.lon]) : null;
+  const tinfo = t => { const d = dist(t); return `${t.id} – Priority ${t.priority}, ${statusOf(t.id).toLowerCase()}` + (d ? `, ${fmtDist(d[0])} ${compass(d[1])}` : ""); };
+  if (!P) return {a: "Open a project first (Home › Switch), then ask about its targets."};
+  const T = P.targets || [], left = T.filter(t => statusOf(t.id) === "Not visited");
+  const ids = (q.match(/\bt\s?\d{1,3}\b/gi) || []).map(x => x.replace(/\s/g, "").toUpperCase());
+  if (/\b(direction|road|drive|get to the claim|how do i get|how do we get|way to)\b/.test(low))
+    return {a: "Road directions need the road maps on the laptop. Send this to the assistant with 📍 your position and it answers with the route.", send: true, pos: true};
+  if (ids.length) {
+    const out = ids.map(id => { const t = T.find(x => x.id.toUpperCase() === id || x.id.toUpperCase() === id.replace(/^T0?/, "T0") || +x.id.replace(/\D/g, "") === +id.replace(/\D/g, ""));
+      if (!t) return `${id}: not in ${P.name}.`;
+      const recs = S.records.filter(r => r.target === t.id), last = recs.sort((a, b) => (b.time || "").localeCompare(a.time || ""))[0];
+      return [tinfo(t), t.x ? `Position ${Math.round(t.x)} E ${Math.round(t.y)} N (UTM ${P.zone}${P.south ? "S" : "N"}) · ${(+t.lat).toFixed(6)}, ${(+t.lon).toFixed(6)}` : coordTxt(t.lat, t.lon),
+        t.host ? `Rock you may find: ${t.host}` : "", t.work && +t.work > 0 ? `Old workings: ${t.work} within 100 m` : "", t.next ? `What to do there: ${t.next}` : "",
+        last ? `Last record: ${last.status || last.kind} ${String(last.time || "").slice(0, 16).replace("T", " ")}${last.notes ? " – " + last.notes : ""}` : "No record here yet.",
+        (P.collars || []).filter(c => c.target === t.id).map(c => `Hole ${c.id}: drill ${c.az}°, ${Math.abs(c.dip)}° down, ${c.len} m`).join("\n")].filter(Boolean).join("\n"); });
+    return {a: out.join("\n\n") + "\n\n" + src, go: ids.length === 1 ? (T.find(x => out[0].startsWith(x.id)) || {}).id : null};
+  }
+  if (/\b(nearest|closest|near me|nearby)\b/.test(low)) {
+    if (!me) return {a: "Waiting for GPS – try again in a moment outside."};
+    const nb = nearestToCheck(P, null); return nb ? {a: `Nearest target to check: ${tinfo(nb.t)}.\n\n${src}`, go: nb.t.id} : {a: "Every target here has a record."};
+  }
+  if (/\b(shortest|route|order|plan|cover|visit all)\b/.test(low)) return {a: "Opening the route plan – it works out the shortest order from where you stand.", act: () => { show("targets"); planSheet(); }};
+  if (/\b(best|first|priorit|most promising|which targets?|start)\b/.test(low)) {
+    const L = left.slice().sort((a, b) => a.priority - b.priority || (a.rank || 99) - (b.rank || 99)).slice(0, 6);
+    return {a: L.length ? "Targets still to check, best first:\n" + L.map(tinfo).join("\n") + "\n\n" + src : "Every target here has a record."};
+  }
+  if (/\b(progress|how many|left|remaining|done|summary)\b/.test(low)) {
+    const st = T.map(t => statusOf(t.id)), hit = st.filter(x => /hit/i.test(x)).length, miss = st.filter(x => /miss/i.test(x)).length;
+    const p1 = left.filter(t => +t.priority === 1).map(t => t.id);
+    return {a: `${P.name}: ${T.length} targets, ${T.length - left.length} checked (${hit} mineralised, ${miss} barren). Priority 1 still to check: ${p1.join(", ") || "none"}.\n` +
+      `Records on this phone: ${S.records.length}${Object.keys(LS.get("dirty", {})).length ? " – some still to send" : ", all sent"}.\n\n${src}`};
+  }
+  if (/\b(survey|line|lines|station|stations|geophysic|magnetic)\b/.test(low)) {
+    const sv = P.survey && (P.survey.ground || P.survey.drone); if (!sv) return {a: "This project has no survey plan on the phone yet – the laptop makes it (More ▾ › Magnetic survey plan)."};
+    const D = svDone(P), lm = q.match(/\bL\s?0*(\d{1,3})\b/i);
+    if (lm) { const l = sv.lines.find(x => +x.id.replace(/\D/g, "") === +lm[1]); if (l) return {a: `${l.id} (${SVK[l.kind] || l.kind}): start ${coordTxt(l.a[0], l.a[1])}, end ${coordTxt(l.b[0], l.b[1])}, ${fmtDist(l.len)}, direction ${Math.round(l.bt)}° true / ${Math.round(l.bm)}° magnetic.\n\n${src} survey plan`, act: () => openSurvey(l.id)}; }
+    const tot = sv.lines.reduce((a, l) => a + (sv.stations && sv.stations[l.id] ? sv.stations[l.id].length : 0), 0);
+    return {a: `${sv.lines.length} survey lines, ${sv.spacing || "?"} m apart, direction ${Math.round(sv.bt)}° true / ${Math.round(sv.bm)}° magnetic. Stations done: ${Object.keys(D).length} of ${tot}.\n\n${src} survey plan`, act: () => openSurvey()};
+  }
+  if (/\b(report|reports|pdf)\b/.test(low)) return {a: "Opening the reports the administrator sent for this project.", act: () => openReports()};
+  const g = WELCOME.map(([h, b]) => ({h, b, n: low.split(/\W+/).filter(w => w.length > 3 && (h + " " + b).toLowerCase().includes(w)).length})).filter(x => x.n).sort((a, b) => b.n - a.n);
+  if (g.length && /\b(how|where|what|can i|button|app)\b/.test(low)) return {a: g.slice(0, 2).map(x => `${x.h} – ${x.b}`).join("\n\n") + "\n\nSource: the Tapeza Field guide"};
+  return {a: "I can't answer that from this phone's copy of the project. Send it to the Tapeza Assistant on the laptop – it has the full data, the road maps and Martin's earlier answers.", send: true};
+}
+function openAsk() {
+  const draw = () => {
+    $("#askv").innerHTML = ASK.log.map((x, i) => `<div style="text-align:right;margin:6px 0"><span style="background:#E6EEF8;border-radius:10px;padding:6px 10px;display:inline-block">${esc(x.q)}</span></div>
+      <div style="margin:6px 0"><div style="background:#EAF5EE;border-radius:10px;padding:8px 10px;display:inline-block;max-width:92%">🤖 ${esc(x.a).replace(/\n/g, "<br>")}
+      ${x.go ? `<div><button class="btn sm pri" data-ago="${esc(x.go)}" style="margin-top:6px">Go to ${esc(x.go)}</button></div>` : ""}
+      ${x.send ? `<div><button class="btn sm" data-asend="${i}" style="margin-top:6px">Send to the Tapeza Assistant</button></div>` : ""}
+      ${x.fb ? `<div class="mute" style="font-size:12px;margin-top:6px">${esc(x.fb)}</div>` : `<div style="margin-top:6px;display:flex;gap:6px"><button class="btn sm" data-afb="${i}:1">👍</button><button class="btn sm" data-afb="${i}:-1">👎</button>${isAdmin() ? `<button class="btn sm" data-afix="${i}">✎ Correct</button>` : ""}</div>`}</div></div>`).join("")
+      || '<p class="mute">Ask about this project: a target (“T14”), the nearest target, which to do first, progress, the survey lines, the reports – or how to do something in the app. Answers come from this phone, even without signal.</p>';
+    $("#askv").scrollTop = 1e6;
+    $$("#askv [data-ago]").forEach(b => b.onclick = () => goTo("t", b.dataset.ago));
+    $$("#askv [data-afb]").forEach(b => b.onclick = () => { const [i, v] = b.dataset.afb.split(":").map(Number), x = ASK.log[i];
+      x.fb = v > 0 ? "👍 Thanks – Tapeza learns from this." : "👎 Marked wrong – the laptop assistant will look again."; askFeedback(x, v); draw(); });
+    $$("#askv [data-afix]").forEach(b => b.onclick = () => { const x = ASK.log[+b.dataset.afix], t = prompt("The right answer:", x.a.split("\n\n")[0]);
+      if (t && t.trim()) { x.fb = "✎ Your correction is now the verified answer."; askFeedback(x, -1, t.trim() + "\n\nSource: correction by Martin January"); draw(); } });
+    $$("#askv [data-asend]").forEach(b => b.onclick = async () => { const x = ASK.log[+b.dataset.asend];
+      const T = chatThreads(), P = S.proj, t = isAdmin() ? T.find(y => P && P.remote && y.id === "p-" + (listEntry(P) || {}).code) || T[0] : T.find(y => y.id.startsWith("u-"));
+      if (!t) return toast("Messages are not set up on this phone yet");
+      openChat(t); $("#chatin").value = x.q; if (x.pos && $("#chatpos").getAttribute("aria-pressed") !== "true") $("#chatpos").click(); });
+  };
+  openSheet(`<h2 style="margin:0 0 6px">🤖 Ask Tapeza</h2><div id="askv" style="max-height:56vh;overflow:auto"></div>
+    <div class="chips" style="margin:8px 0">${["Nearest target", "Which first?", "Progress", "Shortest route", "Survey lines"].map(c => `<button class="btn sm" data-aq="${c}">${c}</button>`).join(" ")}</div>
+    <div style="display:flex;gap:8px"><input id="askin" placeholder="Ask a question" style="flex:1"><button class="btn pri" id="askgo">Ask</button></div>`);
+  const ask = q => { q = (q || $("#askin").value).trim(); if (!q) return; const r = askLocal(q); ASK.log.push(Object.assign({q}, r)); $("#askin").value = ""; draw(); if (r.act) setTimeout(r.act, 700); };
+  $("#askgo").onclick = () => ask(); $("#askin").onkeydown = e => { if (e.key === "Enter") ask(); };
+  $$("#sheetin [data-aq]").forEach(b => b.onclick = () => ask(b.dataset.aq));
+  draw();
+}
 function readApproveLink() { const m = location.hash.match(/^#approve=([A-Za-z0-9_-]+)/); if (!m) return null; history.replaceState(null, "", location.pathname + location.search); return "#approve=" + m[1]; }
 setTimeout(() => { const a = readApproveLink(); if (a) openApprove(a); }, 900);
 window.addEventListener("hashchange", () => { const a = readApproveLink(); if (a) openApprove(a); });
@@ -1913,7 +2043,7 @@ function autoLoad(idx) { const v = LS.get("autoload", null); return v === null ?
 async function useList(idx) {
     if (!LS.get("welcomed", "") && (idx.uid || "admin") !== "admin") setTimeout(() => welcome(idx), 900);
     LS.set("dm", idx.dm || []); setTimeout(() => pollChat(false), 1500);
-    LS.set("people", idx.people || []); LS.set("todo", idx.todo || {}); LS.set("listUpdated", idx.updated || "");
+    LS.set("people", idx.people || []); LS.set("todo", idx.todo || {}); LS.set("listUpdated", idx.updated || ""); LS.set("kb", idx.kb || []);
     LS.set("syncuid", idx.uid || "admin");
     LS.set("syncuser", idx.user || "");
     LS.set("inbox", idx.inbox ? Object.assign({uid: idx.uid || "admin"}, idx.inbox) : null); renderUp();
