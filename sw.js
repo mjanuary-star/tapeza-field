@@ -1,5 +1,5 @@
 /* Tapeza Field service worker: the app works offline; map tiles you have viewed or saved stay available. */
-const APP = "tapeza-field-v2.9.3";
+const APP = "tapeza-field-v2.9.4";
 const TILES = "tapeza-tiles-v1";
 const FILES = ["./", "./index.html", "./app.js", "./manifest.webmanifest", "./vendor/leaflet.js", "./vendor/leaflet.css",
   "./vendor/jszip.min.js", "./icon-192.png", "./icon-512.png", "./icon-maskable-512.png", "./apple-touch-icon.png"];

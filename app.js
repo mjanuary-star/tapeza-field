@@ -1,7 +1,7 @@
 /* Tapeza Field 1.0 – field companion for Tapeza. Works offline; records stay on the phone until sent. */
 {
 // Tapeza Field – © 2026 Martin January (martinjanuary@gmail.com). All rights reserved.
-const VERSION = "2.9.3";
+const VERSION = "2.9.4";
 document.addEventListener("DOMContentLoaded", () => { const v = document.getElementById("appver"); if (v) v.textContent = VERSION; });
 setTimeout(() => { const v = document.getElementById("appver"); if (v) v.textContent = VERSION; }, 0);
 const $ = s => document.querySelector(s);
@@ -1534,6 +1534,18 @@ function openInvite() {
     } catch (e) { toast("Not sent: " + e.message); $("#iv-go").disabled = false; $("#iv-go").textContent = "Create invitation"; }
   };
 }
+// send someone their invitation again: a NEW passcode (the old one stops working once your laptop has it)
+async function reinvite(p) {
+  if (!canInvite()) return toast("Only the administrator's phone can invite, and its messaging must be set up");
+  if (p.device) return toast(`${p.name} signs in with their own phone key – no invitation needed`, 5000);
+  if (!p.phone && !p.email) return toast(`No phone number or email for ${p.name} – invite them again from Invite someone`);
+  if (!confirm(`Send ${p.name} a new invitation?\n\nThey get a new link and passcode; the old passcode stops working once your laptop has the new one.`)) return;
+  const pw = makePasscode();
+  try {
+    await sendCmd({cmd: "invite", name: p.name, phone: p.phone || "", email: p.email || "", pw}, `Invite ${p.name} again`, {name: p.name});
+    closeSheet(); setTimeout(() => sendInvite(p.name, p.phone || "", p.email || "", inviteText(p.name, pw)), 450);
+  } catch (e) { toast("Not sent: " + e.message); }
+}
 function sendInvite(name, phone, email, txt) {
   const q = encodeURIComponent(txt);
   openSheet(`<h2 style="margin:0 0 6px">Send the invitation to ${esc(name)}</h2>
@@ -1924,7 +1936,7 @@ function openAdmin() {
     <div class="row" style="gap:8px"><button class="btn pri grow" id="ad-appr">✅ Approve a request</button><button class="btn grow" id="ad-inv">✉️ Invite</button></div>
     <div class="list" style="margin-top:8px">${P.map(p => `<div class="it"><div class="pill" style="background:${(p.projects || []).length ? "#1F3864" : "#C0392B"}">${esc((p.name || "?")[0])}</div>
       <div class="grow"><b>${esc(p.name)}</b><div class="mute" style="font-size:12.5px">${esc([p.phone && "+" + p.phone, p.email].filter(Boolean).join(" · "))}${(p.projects || []).length ? ` · ${p.projects.length} project${p.projects.length > 1 ? "s" : ""}` : " · <b style='color:#C0392B'>no projects yet</b>"}</div></div>
-      <button class="btn sm" data-pp="${esc(p.uid)}">Projects</button></div>`).join("") || '<p class="mute" style="margin:0">No one besides you yet.</p>'}</div>
+      <div style="display:flex;flex-direction:column;gap:4px"><button class="btn sm" data-pp="${esc(p.uid)}">Projects</button>${p.device ? "" : `<button class="btn sm" data-ri="${esc(p.uid)}">↻ Invite again</button>`}</div></div>`).join("") || '<p class="mute" style="margin:0">No one besides you yet.</p>'}</div>
     ${sec("Field projects to run", (todo.field_projects || []).length)}
     ${(todo.field_projects || []).length ? `<div class="list">${todo.field_projects.map(f => `<div class="it"><div class="pill" style="background:#C9A227">F</div><div class="grow"><b>${esc(f.name)}</b><div class="mute" style="font-size:12.5px">from ${esc(f.by || "a phone")}${f.when ? " · " + esc(f.when.replace("T", " ")) : ""}</div></div></div>`).join("")}</div>
       <p class="mute" style="font-size:12.5px">Run them on the laptop: start screen › Run Tapeza on field projects.</p>` : '<p class="mute" style="margin:0">None waiting.</p>'}
@@ -1934,6 +1946,7 @@ function openAdmin() {
     ${done.length ? `<p class="mute" style="font-size:12.5px;margin-top:10px">Done: ${done.map(x => esc(x.label)).join(" · ")}</p>` : ""}`);
   $$("#sheetin [data-na]").forEach(r => r.onclick = () => openChat(na[+r.dataset.na].t));
   $("#ad-appr").onclick = () => openApprove(""); $("#ad-inv").onclick = () => openInvite();
+  $$("#sheetin [data-ri]").forEach(b => b.onclick = () => { const p = P.find(q => q.uid === b.dataset.ri); if (p) reinvite(p); });
   const RQ = openRequests();
   $$("#sheetin [data-rqa]").forEach(b => b.onclick = () => openApprove(RQ[+b.dataset.rqa].raw));
   $$("#sheetin [data-rqr]").forEach(b => b.onclick = () => { const r = parseRequest(RQ[+b.dataset.rqr].raw); if (r) openReject(r); });
