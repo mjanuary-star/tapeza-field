@@ -7,6 +7,7 @@
 <meta name="author" content="Martin January">
 <meta name="description" content="Field companion for Tapeza exploration targeting: navigate to targets and drill collars, record field checks, samples, pegs and old workings offline, and send them back to Tapeza.">
 <meta name="theme-color" content="#1F3864">
+<meta name="color-scheme" content="light dark">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -180,6 +181,25 @@ details.more summary{font-weight:650;color:var(--navy);padding:6px 0;cursor:poin
 .seg{display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
 .seg button{flex:1;border:0;background:var(--card);min-height:40px;font-size:14px}
 .seg button.on{background:var(--navy);color:#fff}
+/* every button and box takes the app's text colour (phones otherwise use their own default: black text on a dark page) */
+button,.btn,.mi,.seg button,.hgrid4 button,input,select,textarea{color:var(--ink)}
+.btn.pri,.seg button.on{color:#fff}.btn.gold{color:#1b1b1b}
+input::placeholder,textarea::placeholder{color:var(--mute);opacity:1}
+/* dark mode (Android and iPhone dark theme): no white panels with pale text */
+@media (prefers-color-scheme:dark){
+  .dpanel{background:var(--card)}
+  .mi:active{background:#24365C}
+  .dfoot a,.hwait button{color:var(--gold)}
+  .htile,.hadm,.hgrid4 button{background:var(--card);color:var(--ink)}
+  .hadm.on{background:#3A1F24;border-color:#7A3B44}
+  .hsw{background:#24365C;color:#E8ECF4}
+  .hbar{background:#24365C}
+  .hwait{background:#3A3118;border-color:#6B5A24;color:#F3E3B0}
+  .tile.pick{background:#24365C}
+  .seg button{background:var(--card)}
+  input,select,textarea{background:#0B1220;border-color:#3A4868}
+  a{color:#8DB4FF}
+}
 </style>
 </head>
 <body>
@@ -335,7 +355,7 @@ details.more summary{font-weight:650;color:var(--navy);padding:6px 0;cursor:poin
 
 <script src="vendor/leaflet.js"></script>
 <script src="vendor/jszip.min.js"></script>
-<script src="app.js?v=2.9.0"></script>
+<script src="app.js?v=2.9.3"></script>
 <div id="idbox" hidden></div>
 </body>
 </html>

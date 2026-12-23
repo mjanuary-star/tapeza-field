@@ -1,7 +1,7 @@
 /* Tapeza Field 1.0 – field companion for Tapeza. Works offline; records stay on the phone until sent. */
 {
 // Tapeza Field – © 2026 Martin January (martinjanuary@gmail.com). All rights reserved.
-const VERSION = "2.9.0";
+const VERSION = "2.9.3";
 document.addEventListener("DOMContentLoaded", () => { const v = document.getElementById("appver"); if (v) v.textContent = VERSION; });
 setTimeout(() => { const v = document.getElementById("appver"); if (v) v.textContent = VERSION; }, 0);
 const $ = s => document.querySelector(s);
@@ -1426,6 +1426,8 @@ async function unlockKey(buf, keyB64) {
   const ek = await crypto.subtle.importKey("raw", await h("enc"), "AES-CTR", false, ["decrypt"]);
   return await crypto.subtle.decrypt({name: "AES-CTR", counter: b.slice(4, 20), length: 128}, ek, b.slice(20, b.length - 32));
 }
+const normPass = p => String(p || "").trim().replace(/^["'“”‘’.,;:]+|["'“”‘’.,;:]+$/g, "").toLowerCase()
+  .replace(/[\s_\u2010-\u2015\u2212]+/g, "-").replace(/[^a-z0-9-]/g, "").replace(/-{2,}/g, "-").replace(/^-|-$/g, "");
 async function checkProjects(manual) {
   if (SYNC.busy) return; if (!window.crypto || !crypto.subtle) { if (manual) toast("This browser cannot unlock projects – open the app from its https address"); return; }
   if (!navigator.onLine) { if (manual) toast("No signal – try again when online"); renderSync(); return; }
@@ -1436,20 +1438,31 @@ async function checkProjects(manual) {
     pw = (prompt("Enter your passphrase (from the administrator). It is asked once.") || "").trim(); if (!pw) return; }
   SYNC.busy = true; $("#syncmsg").textContent = "Checking…";
   try {
-    let code = LS.get("synccode", ""); if (!code || LS.get("syncpw", "") !== pw) code = await userCode(pw);
-    let ib = await fetchTPZ("u-" + code + ".tpz"), idx = null;
-    if (ib) { try { idx = JSON.parse(new TextDecoder().decode(await unlockTPZ(ib, pw))); } catch (e) { idx = null; } }
+    // the passcode as typed, then as stored (phones add capitals, spaces and odd dashes): the first one with a list wins
+    let code = "", ib = null, idx = null;
+    for (const cand of [...new Set([pw, normPass(pw)])].filter(Boolean)) {
+      const cc = (LS.get("syncpw", "") === cand && LS.get("synccode", "")) || await userCode(cand);
+      const b = await fetchTPZ("u-" + cc + ".tpz");
+      if (b) { try { idx = JSON.parse(new TextDecoder().decode(await unlockTPZ(b, cand))); pw = cand; code = cc; ib = b; break; } catch (e) { idx = null; } }
+      if (!code) code = cc;
+    }
     if (!idx) { const lb = await fetchTPZ("index.tpz");          // the older shared list (before people had their own)
       if (lb) { try { idx = JSON.parse(new TextDecoder().decode(await unlockTPZ(lb, pw))); idx.legacy = true; } catch (e) {} } }
     const jn = LS.get("join", null);
-    if (!idx && jn && jn.pw === pw) { LS.set("syncpw", pw); LS.set("synccode", code);
-      $("#syncmsg").innerHTML = "Your invitation is still being set up by the administrator. This phone checks by itself – your projects appear here once it is ready."; return; }
+    const fresh = jn && (Date.now() - new Date(String(jn.at || "").replace(" ", "T")).getTime()) < 48 * 3600000;   // a new invitation: give the laptop time (it may be closed)
+    if (!idx && jn && (jn.pw === pw || normPass(jn.pw) === normPass(pw)) && fresh) { LS.set("syncpw", pw); LS.set("synccode", code);
+      $("#syncmsg").innerHTML = "Your invitation is still being set up – the administrator's laptop finishes it when Tapeza is open there. This phone checks by itself every minute; your projects appear here once it is ready."; return; }
     if (idx && jn && jn.pw === pw && !jn.ok) {                  // first opening of an invitation: is it this person?
       if (!contactMatches(jn, idx)) { LS.set("syncpw", ""); LS.set("synccode", ""); LS.set("join", null);
         $("#syncmsg").textContent = "This invitation was made for a different phone number or email. Ask the administrator to send you your own invitation."; toast("Invitation not for this phone number or email", 5000); return; }
       jn.ok = true; LS.set("join", jn); toast(`Welcome, ${idx.user || ""} – you are in`, 4000); }
-    if (!idx) { LS.set("syncpw", ""); LS.set("synccode", "");
-      $("#syncmsg").textContent = "Passphrase not recognised. Check it with the administrator, or it may have been changed. (A new person's list can take up to 10 minutes to appear.)"; return; }
+    if (!idx) { LS.set("syncpw", ""); LS.set("synccode", ""); if (jn && !jn.ok) LS.set("join", null);
+      const looks = /^[a-z]+-[a-z]+-[a-z]+-\d{2}$/.test(normPass(pw));
+      $("#syncmsg").innerHTML = `<b style="color:#B00020">Passcode not recognised:</b> “${esc(pw)}”.<br>` +
+        (looks ? "It has the right shape, so it is probably an old passcode (a newer invitation replaces it) or one letter or number is different. "
+               : "Passcodes look like <b>amber-basalt-cobalt-42</b> – three words and a number, joined by dashes. ") +
+        "Open the invitation link again, or ask the administrator to check it on the laptop (Phone users › Check a passphrase) or invite you again.";
+      toast("Passcode not recognised", 4000); return; }
     LS.set("syncpw", pw); LS.set("synccode", code);
     await useList(idx);
   } catch (e) { $("#syncmsg").textContent = "Could not check: " + e.message; }
@@ -1767,7 +1780,7 @@ async function checkDevice(manual) {
       $("#syncmsg").innerHTML = dev.approved
         ? "The administrator has removed this phone's access. Projects already on the phone are kept. Ask them if this is a mistake."
         : `Waiting for the administrator to approve <b>${esc(dev.name)}</b> (request code <b>${esc(dev.code)}</b>). This phone checks by itself; once approved, your projects appear here. Not sent yet? <a href="#" id="resend">Send the request again</a>.`;
-      const r = $("#resend"); if (r) r.onclick = e => { e.preventDefault(); shareRequest(); };
+      const r = $("#resend"); if (r) r.onclick = e => { e.preventDefault(); sendRequest(true); };
       if (dev.approved) { SYNC.list = []; LS.set("synclist", []); }
       return;
     }
@@ -1776,7 +1789,7 @@ async function checkDevice(manual) {
       if (dev.rejected !== idx.at) { dev.rejected = idx.at; LS.set("devreq", dev); toast("Your access request was not approved", 5000); }
       $("#syncmsg").innerHTML = `<b style="color:#B00020">Your request was not approved.</b><br>Reason: “${esc(idx.reason || "not given")}”` +
         `<br><span class="mute">If this changes, your projects appear here by themselves. <a href="#" id="resend">Send the request again</a> · <a href="#" id="rq-cancel">Cancel the request</a></span>`;
-      const r = $("#resend"); if (r) r.onclick = e => { e.preventDefault(); shareRequest(); };
+      const r = $("#resend"); if (r) r.onclick = e => { e.preventDefault(); sendRequest(true); };
       const x = $("#rq-cancel"); if (x) x.onclick = e => { e.preventDefault(); if (confirm("Cancel the request?")) { LS.set("devreq", null); renderSync(); } };
       return;
     }
@@ -1886,7 +1899,11 @@ function needsAnswer() {                                // requests, and questio
 function adminCount() {
   if (!isAdmin()) return 0;
   const todo = LS.get("todo", {}), P = LS.get("people", []);
-  return needsAnswer().length + (todo.field_projects || []).length + P.filter(p => !(p.projects || []).length).length + LS.get("cmds", []).filter(x => !cmdDone(x)).length;
+  return needsAnswer().length + (todo.field_projects || []).length + P.filter(p => !(p.projects || []).length).length + LS.get("cmds", []).filter(x => !cmdDone(x)).length + openRequests().length;
+}
+function openRequests() {                               // access requests from the Google Form that you have not answered yet
+  const acted = new Set(LS.get("cmds", []).map(x => (x.check || {}).name || (x.check || {}).refused).filter(Boolean));
+  return (LS.get("reqs", []) || []).filter(q => !acted.has(q.name));
 }
 function openAdmin() {
   if (!isAdmin()) return;
@@ -1898,6 +1915,11 @@ function openAdmin() {
     ${na.length ? `<div class="list">${na.map((x, i) => `<div class="it" data-na="${i}" role="button"><div class="pill" style="background:${x.m.kind === "request" ? "#B5651D" : "#1F6FB2"}">${x.m.kind === "request" ? "R" : "?"}</div>
       <div class="grow"><b>${esc(x.m.name || "?")}</b> <span class="mute" style="font-size:12.5px">${esc(x.t.title)} · ${esc((x.m.at || "").replace("T", " ").slice(5, 16))}</span><div style="font-size:14px">${esc((x.m.text || "").slice(0, 120))}</div></div><span class="mute">›</span></div>`).join("")}</div>`
       : '<p class="mute" style="margin:0">Nothing waiting. The assistant answers what the project data can answer; the rest comes here.</p>'}
+    ${sec("Access requests", openRequests().length)}
+    ${openRequests().length ? `<div class="list">${openRequests().map((q, i) => `<div class="it"><div class="pill" style="background:#B5651D">${esc((q.name || "?")[0])}</div>
+      <div class="grow"><b>${esc(q.name)}</b><div class="mute" style="font-size:12.5px">${esc(q.contact || "")} · code ${esc(q.code)}${q.asked ? " · " + esc(String(q.asked).replace("T", " ").slice(5, 16)) : ""}</div></div>
+      <div style="display:flex;flex-direction:column;gap:4px"><button class="btn sm" data-rqa="${i}" style="color:#1B7F4B;font-weight:700">✓ Approve</button><button class="btn sm" data-rqr="${i}" style="color:#B00020;font-weight:700">✗ Reject</button></div></div>`).join("")}</div>`
+      : '<p class="mute" style="margin:0">No requests waiting. New ones arrive here by themselves.</p>'}
     ${sec("People and access", P.filter(p => !(p.projects || []).length).length)}
     <div class="row" style="gap:8px"><button class="btn pri grow" id="ad-appr">✅ Approve a request</button><button class="btn grow" id="ad-inv">✉️ Invite</button></div>
     <div class="list" style="margin-top:8px">${P.map(p => `<div class="it"><div class="pill" style="background:${(p.projects || []).length ? "#1F3864" : "#C0392B"}">${esc((p.name || "?")[0])}</div>
@@ -1912,6 +1934,9 @@ function openAdmin() {
     ${done.length ? `<p class="mute" style="font-size:12.5px;margin-top:10px">Done: ${done.map(x => esc(x.label)).join(" · ")}</p>` : ""}`);
   $$("#sheetin [data-na]").forEach(r => r.onclick = () => openChat(na[+r.dataset.na].t));
   $("#ad-appr").onclick = () => openApprove(""); $("#ad-inv").onclick = () => openInvite();
+  const RQ = openRequests();
+  $$("#sheetin [data-rqa]").forEach(b => b.onclick = () => openApprove(RQ[+b.dataset.rqa].raw));
+  $$("#sheetin [data-rqr]").forEach(b => b.onclick = () => { const r = parseRequest(RQ[+b.dataset.rqr].raw); if (r) openReject(r); });
   $$("#sheetin [data-pp]").forEach(b => b.onclick = () => {
     const p = P.find(q => q.uid === b.dataset.pp);
     openSheet(`<h2 style="margin:0 0 6px">Projects for ${esc(p.name)}</h2>
@@ -2106,6 +2131,28 @@ setTimeout(() => { const a = readApproveLink(); if (a) openApprove(a); }, 900);
 window.addEventListener("hashchange", () => { const a = readApproveLink(); if (a) openApprove(a); });
 // the administrator's own contacts: a request goes straight to them, already addressed (WhatsApp, SMS or email)
 const ADMIN_CONTACT = {name: "Martin January", wa: "263713811523", email: "martinjanuary@gmail.com"};
+// the request goes straight to the administrator's request box (a Google Form only they can read), when they have set one up
+async function sendToBox(dev) {
+  try {
+    const r = await fetch(new URL("projects/reqbox.json", location.href), {cache: "no-cache"}); if (!r.ok) return false;
+    const box = await r.json(); if (!box.action || !box.entry) return false;
+    const body = new URLSearchParams(); body.set(box.entry, requestText(dev));
+    await fetch(box.action, {method: "POST", mode: "no-cors", body});      // Google answers without CORS headers: sent is sent
+    dev.sent = nowStamp(); dev.via = "box"; LS.set("devreq", dev); return true;
+  } catch (e) { return false; }
+}
+async function sendRequest(again) {
+  const dev = LS.get("devreq", null); if (!dev) return;
+  if (await sendToBox(dev)) {
+    openSheet(`<h2 style="margin:0 0 6px">✓ Request sent</h2><p>Your request went straight to ${esc(ADMIN_CONTACT.name)}. Nothing else to do.</p>
+      <div class="card" style="text-align:center"><div class="mute">Request code</div><div class="big" style="letter-spacing:2px">${esc(dev.code)}</div></div>
+      <p class="mute" style="font-size:13px">This phone checks by itself; your projects appear here once you are approved. If ${esc(ADMIN_CONTACT.name.split(" ")[0])} phones you, check you both see the same code.</p>
+      <button class="btn pri" id="rq-ok" style="width:100%">OK</button><button class="btn" id="rq-also" style="width:100%;margin-top:8px">Also send by WhatsApp, SMS or email</button>`);
+    $("#rq-ok").onclick = closeSheet; $("#rq-also").onclick = () => shareRequest();
+    return;
+  }
+  shareRequest();
+}
 function shareRequest() {
   const dev = LS.get("devreq", null); if (!dev) return;
   const text = requestText(dev), A = ADMIN_CONTACT, enc = encodeURIComponent;
@@ -2135,7 +2182,7 @@ function askAccess() {
       <p class="mute" style="font-size:13px">If the administrator phones you, check they see the same code.</p>
       <button class="btn pri" id="ar-send" style="width:100%">Send the request again</button>
       <button class="btn" id="ar-cancel" style="width:100%;margin-top:8px">Cancel this request</button>`);
-    $("#ar-send").onclick = shareRequest;
+    $("#ar-send").onclick = () => sendRequest(true);
     $("#ar-cancel").onclick = () => { if (!confirm("Cancel the request? You can ask again later.")) return; LS.set("devreq", null); closeSheet(); renderSync(); };
     return; }
   openSheet(`<h2 style="margin:0 0 8px">Ask for access</h2>
@@ -2157,7 +2204,7 @@ function askAccess() {
       const d = {name, contact, phone, email, pub, jwk: await crypto.subtle.exportKey("jwk", kp.privateKey), asked: nowStamp(), file: await devFile(pub), code: await devCode(pub)};
       LS.set("devreq", d); LS.set("syncpw", ""); LS.set("synccode", "");
       if (!settings.name) { settings.name = name; saveSettings(); }
-      closeSheet(); renderSync(); setTimeout(shareRequest, 450); checkDevice(false);
+      closeSheet(); renderSync(); setTimeout(() => sendRequest(), 450); checkDevice(false);
     } catch (e) { toast("Could not make the request: " + e.message); }
   };
 }
@@ -2167,8 +2214,8 @@ setTimeout(() => {
   const d = LS.get("devreq", null);
   if (!d || d.approved || d.rejected || d.sent || d.resendAsked) return;
   d.resendAsked = nowStamp(); LS.set("devreq", d);
-  toast("Your access request may not have reached the administrator – send it again in one tap", 6000);
-  shareRequest();
+  (async () => { if (await sendToBox(d)) { toast("Your access request was sent to the administrator", 5000); return; }
+    toast("Your access request may not have reached the administrator – send it again in one tap", 6000); shareRequest(); })();
 }, 2500);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && navigator.onLine) checkProjects(false); });
 setInterval(() => { const j = LS.get("join", null); if (j && !j.ok && navigator.onLine && document.visibilityState === "visible") checkProjects(false); }, 60000);
@@ -2178,7 +2225,7 @@ function autoLoad(idx) { const v = LS.get("autoload", null); return v === null ?
 async function useList(idx) {
     if (!LS.get("welcomed", "") && (idx.uid || "admin") !== "admin") setTimeout(() => welcome(idx), 900);
     LS.set("dm", idx.dm || []); setTimeout(() => pollChat(false), 1500);
-    LS.set("people", idx.people || []); LS.set("refused", idx.refused || []); LS.set("todo", idx.todo || {}); LS.set("listUpdated", idx.updated || ""); LS.set("kb", idx.kb || []); LS.set("lessons", idx.lessons || []);
+    LS.set("people", idx.people || []); LS.set("refused", idx.refused || []); LS.set("reqs", idx.requests || []); LS.set("todo", idx.todo || {}); LS.set("listUpdated", idx.updated || ""); LS.set("kb", idx.kb || []); LS.set("lessons", idx.lessons || []);
     LS.set("syncuid", idx.uid || "admin");
     LS.set("syncuser", idx.user || "");
     LS.set("inbox", idx.inbox ? Object.assign({uid: idx.uid || "admin"}, idx.inbox) : null); renderUp();
@@ -2192,7 +2239,8 @@ async function useList(idx) {
         try { if (await loadRemote(rp, true)) a++; } catch (e) {} } }
     if (a && !S.proj) { const first = (await DB.all("projects"))[0]; if (first) { await setProject(first.id); fitClaim(); } }
     $("#syncmsg").textContent = `${idx.user ? "Signed in as " + idx.user + ". " : ""}Checked ${nowStamp().slice(11, 16)}: ${SYNC.list.length} project(s) for you` +
-      (n ? `, ${n} updated` : "") + (a ? `, ${a} new loaded` : "") + (n || a ? " on this phone." : ".");
+      (n ? `, ${n} updated` : "") + (a ? `, ${a} new loaded` : "") + (n || a ? " on this phone." : ".") +
+      (SYNC.list.length ? "" : " You are enrolled – the administrator has not given you a project yet. It appears here by itself once they do; meanwhile you can start a field project below.");
     if (n || a) toast([a && `${a} new project(s) loaded`, n && `${n} updated`].filter(Boolean).join(", ") + " from Tapeza");
 }
 async function loadRemote(rp, quiet) {
