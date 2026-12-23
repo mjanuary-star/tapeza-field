@@ -1,7 +1,7 @@
 /* Tapeza Field 1.0 – field companion for Tapeza. Works offline; records stay on the phone until sent. */
 {
 // Tapeza Field – © 2026 Martin January (martinjanuary@gmail.com). All rights reserved.
-const VERSION = "2.8.6";
+const VERSION = "2.9.0";
 document.addEventListener("DOMContentLoaded", () => { const v = document.getElementById("appver"); if (v) v.textContent = VERSION; });
 setTimeout(() => { const v = document.getElementById("appver"); if (v) v.textContent = VERSION; }, 0);
 const $ = s => document.querySelector(s);
@@ -1772,6 +1772,14 @@ async function checkDevice(manual) {
       return;
     }
     const idx = JSON.parse(new TextDecoder().decode(await unlockDevice(buf, dev.jwk)));
+    if (idx.rejected) {                                   // the administrator said no – show why
+      if (dev.rejected !== idx.at) { dev.rejected = idx.at; LS.set("devreq", dev); toast("Your access request was not approved", 5000); }
+      $("#syncmsg").innerHTML = `<b style="color:#B00020">Your request was not approved.</b><br>Reason: “${esc(idx.reason || "not given")}”` +
+        `<br><span class="mute">If this changes, your projects appear here by themselves. <a href="#" id="resend">Send the request again</a> · <a href="#" id="rq-cancel">Cancel the request</a></span>`;
+      const r = $("#resend"); if (r) r.onclick = e => { e.preventDefault(); shareRequest(); };
+      const x = $("#rq-cancel"); if (x) x.onclick = e => { e.preventDefault(); if (confirm("Cancel the request?")) { LS.set("devreq", null); renderSync(); } };
+      return;
+    }
     if (!dev.approved) { dev.approved = nowStamp(); LS.set("devreq", dev); toast("Access approved – welcome, " + (idx.user || dev.name)); }
     await useList(idx);
   } catch (e) { $("#syncmsg").textContent = "Could not check: " + e.message; }
@@ -1793,7 +1801,7 @@ function parseRequest(text) {
 }
 async function openApprove(text) {
   if (!(LS.get("syncuid", "") === "admin" && inboxCfg())) { openSheet(`<h2>Approve a request</h2><p class="mute">Only the administrator's phone can approve requests, and its messaging must be set up. Forward the request to the administrator.</p>`); return; }
-  if (!text) { openSheet(`<h2 style="margin:0 0 6px">Approve a request</h2><p class="mute" style="margin-top:0">Paste the request message the person sent you.</p>
+  if (!text) { openSheet(`<h2 style="margin:0 0 6px">Approve or reject a request</h2><p class="mute" style="margin-top:0">Paste the request message the person sent you.</p>
       <textarea id="ap-txt" rows="5" placeholder="Tapeza Field: … asks for access … TAPEZA-REQUEST:…"></textarea><button class="btn pri" id="ap-next" style="width:100%;margin-top:10px">Next</button>`);
     $("#ap-next").onclick = () => openApprove($("#ap-txt").value || " "); return; }
   const r = parseRequest(text); if (!r) return toast("That is not a Tapeza access request", 4000);
@@ -1804,9 +1812,11 @@ async function openApprove(text) {
       <div class="mute" style="font-size:12.5px">Check that ${esc(r.n)} sees the same code on their phone.</div></div>
     <label class="f">Projects ${esc(r.n.split(" ")[0])} may see</label>
     <div class="list" id="ap-pl">${list.map(p => `<label class="opt"><input type="checkbox" value="${esc(p.id)}" style="width:22px;height:22px"><div class="grow"><b>${esc(p.title)}</b><div class="mute" style="font-size:12.5px">${p.targets ?? "?"} targets</div></div></label>`).join("") || '<p class="mute">No projects on the site yet.</p>'}</div>
-    <button class="btn pri" id="ap-ok" style="width:100%;margin-top:12px">Approve</button><button class="btn" id="ap-no" style="width:100%;margin-top:6px">Not now</button>
+    <div class="row" style="gap:8px;margin-top:12px"><button class="btn pri grow" id="ap-ok">✓ Approve</button><button class="btn grow" id="ap-rej" style="color:#B00020;border-color:#B00020">✗ Reject</button></div>
+    <button class="btn" id="ap-no" style="width:100%;margin-top:6px">Not now</button>
     <p class="mute" style="font-size:12.5px">Your laptop finishes the approval the next time Tapeza is open (or within 5 minutes if the assistant runs in the background). ${esc(r.n.split(" ")[0])}'s projects then appear by themselves.</p>`);
   $("#ap-no").onclick = () => closeSheet();
+  $("#ap-rej").onclick = () => openReject(r);
   $("#ap-ok").onclick = async () => {
     const pick = $$("#ap-pl input:checked").map(i => i.value), c = inboxCfg();
     if (!pick.length && !confirm(`Approve ${r.n} with no projects yet? You can give projects later on the laptop.`)) return;
@@ -1819,6 +1829,28 @@ async function openApprove(text) {
       const L = LS.get("cmds", []); L.unshift({label: `Approve ${r.n} (${pick.length} project${pick.length === 1 ? "" : "s"})`, at: nowStamp(), check: {name: r.n}}); LS.set("cmds", L.slice(0, 40));
       closeSheet(); toast(`✓ ${r.n} approved – your laptop finishes it`, 5000);
     } catch (e) { toast("Not sent: " + e.message); $("#ap-ok").disabled = false; $("#ap-ok").textContent = "Approve"; }
+  };
+}
+const REJECT_REASONS = ["We do not know you yet – please contact the administrator first",
+  "Please ask again using your work phone number or email", "This project is confidential – access is for the project team only",
+  "Please send the request again with your full name", "Your access will be arranged by your supervisor"];
+function openReject(r) {
+  openSheet(`<h2 style="margin:0 0 4px">Reject ${esc(r.n)}?</h2><p class="mute" style="margin-top:0">Choose the reason – ${esc(r.n.split(" ")[0])}'s phone shows it.</p>
+    <div class="list" id="rj-l">${REJECT_REASONS.map((t, i) => `<label class="opt"><input type="radio" name="rj" value="${i}" style="width:22px;height:22px"><div class="grow">${esc(t)}</div></label>`).join("")}
+      <label class="opt"><input type="radio" name="rj" value="other" style="width:22px;height:22px"><div class="grow">Another reason…</div></label></div>
+    <textarea id="rj-txt" rows="2" placeholder="Type the reason" style="display:none;margin-top:8px"></textarea>
+    <button class="btn" id="rj-ok" style="width:100%;margin-top:12px;color:#fff;background:#B00020;border-color:#B00020">✗ Reject and tell ${esc(r.n.split(" ")[0])}</button>
+    <button class="btn" id="rj-back" style="width:100%;margin-top:6px">Back</button>`);
+  $$("#rj-l input").forEach(i => i.onchange = () => { $("#rj-txt").style.display = i.value === "other" && i.checked ? "block" : "none"; if (i.value === "other") $("#rj-txt").focus(); });
+  $("#rj-back").onclick = () => openApprove("TAPEZA-REQUEST:" + r.raw);
+  $("#rj-ok").onclick = async () => {
+    const sel = $$("#rj-l input:checked")[0];
+    const reason = !sel ? "" : sel.value === "other" ? $("#rj-txt").value.trim() : REJECT_REASONS[+sel.value];
+    if (!reason) return toast("Choose or type the reason");
+    $("#rj-ok").disabled = true; $("#rj-ok").textContent = "Sending to your laptop…";
+    try { await sendCmd({cmd: "reject", request: "TAPEZA-REQUEST:" + r.raw, reason}, `Rejected ${r.n} – “${reason.slice(0, 40)}”`, {refused: r.n});
+      closeSheet(); toast(`✗ ${r.n} rejected – your laptop tells them`, 5000);
+    } catch (e) { toast("Not sent: " + e.message); $("#rj-ok").disabled = false; $("#rj-ok").textContent = "✗ Reject"; }
   };
 }
 // ---- Administrator page: everything that waits for you
@@ -1834,6 +1866,7 @@ async function sendCmd(obj, label, check) {
 }
 function cmdDone(x) {                                   // has the laptop finished it? (seen in the newest list from the laptop)
   const P = LS.get("people", []), ch = x.check || {};
+  if (ch.refused) return (LS.get("refused", []) || []).includes(ch.refused);
   if (ch.name) return P.some(p => p.name === ch.name);
   if (ch.uid) { const p = P.find(q => q.uid === ch.uid); return !!p && [...(p.projects || [])].sort().join() === [...(ch.projects || [])].sort().join(); }
   return false;
@@ -1928,6 +1961,19 @@ function askLocal(q) {
       + `Phones: typically within about 5 m under open sky; worse near trees, buildings and in valleys.\n`
       + `Handheld GPS units do about the same in open ground. Wait for ± under 5 m before recording; for pegging use a surveyor's GPS.\n\n`
       + `Source: GPS.gov (GPS accuracy)`};
+  const GEN = [[/get(ting)? started|how (do|can) i (start|begin)|first (time|steps?)|new to (tapeza|the app)|where do i start/,
+      "1. Open the link Martin sent and enter your passcode – your projects download.\n2. Home › Switch to pick a project; the map shows its targets.\n"
+      + "3. Walk to a target (Targets › tap one: arrow and distance), then Record here – status first, photos, minerals.\n"
+      + "4. What you record goes to the laptop by itself whenever you have signal."],
+    [/what (is|does) (tapeza|this app)|how does (tapeza|the app|this app) work/, "Tapeza Field takes the exploration targets Martin's laptop found on a claim into the field: "
+      + "it guides you to each target, records what you find, and sends it back so the targets can be re-ranked."],
+    [/what can (you|i) ask|what (do|can) you (do|answer)|how do i use (you|ask tapeza)/, "Ask about this project: a target (“T05”), the nearest target, which first, progress, the route, survey lines.\n"
+      + "Name another project of yours to ask about it (sent to the laptop assistant)."]];
+  const gq = GEN.find(([re]) => re.test(low)); if (gq) return {a: gq[1] + "\n\nSource: Tapeza Field guide"};
+  const other = (SYNC.list || LS.get("synclist", [])).find(rp => rp.title && (!P || rp.title.toLowerCase() !== (P.name || "").toLowerCase())
+    && rp.title.toLowerCase().split(/\s+/).map(w => w.replace(/[^a-z0-9]/g, "")).filter(w => w.length > 2 && !/^(gold|claim|claims|mine|mines|near|project|exploration|open|spaces|the|and|area|block|rerun)$/.test(w))
+      .some(w => new RegExp("\\b" + w + "\\b").test(low)));
+  if (other) return {a: `${other.title} is answered by the laptop assistant – tap Send to the Tapeza Assistant.`, send: true, noresearch: true};
   const src = P ? `Source: this phone's copy of ${P.name}${P.received ? " (" + String(P.received).slice(0, 10) + ")" : ""}` : "";
   const dist = t => me ? distBrg(me, [t.lat, t.lon]) : null;
   const tinfo = t => { const d = dist(t); return `${t.id} – Priority ${t.priority}, ${statusOf(t.id).toLowerCase()}` + (d ? `, ${fmtDist(d[0])} ${compass(d[1])}` : ""); };
@@ -2020,7 +2066,7 @@ function openAsk() {
       <div style="margin:6px 0"><div style="background:#EAF5EE;border-radius:10px;padding:8px 10px;display:inline-block;max-width:92%">🤖 ${esc(x.a).replace(/\n/g, "<br>")}
       ${x.go ? `<div><button class="btn sm pri" data-ago="${esc(x.go)}" style="margin-top:6px">Go to ${esc(x.go)}</button></div>` : ""}
       ${x.send ? `<div><button class="btn sm" data-asend="${i}" style="margin-top:6px">Send to the Tapeza Assistant</button></div>` : ""}
-      ${x.fb ? `<div class="mute" style="font-size:12px;margin-top:6px">${esc(x.fb)}</div>` : `<div style="margin-top:6px;display:flex;gap:6px"><button class="btn sm" data-afb="${i}:1">👍</button><button class="btn sm" data-afb="${i}:-1">👎</button>${isAdmin() ? `<button class="btn sm" data-afix="${i}">✎ Correct</button>` : ""}<button class="btn sm" data-asrch="${i}">🔎 Search</button></div>`}</div></div>`).join("")
+      ${x.fb ? `<div class="mute" style="font-size:12px;margin-top:6px">${esc(x.fb)}</div>` : `<div style="margin-top:6px;display:flex;gap:6px"><button class="btn sm" data-afb="${i}:1">👍</button><button class="btn sm" data-afb="${i}:-1">👎</button>${isAdmin() ? `<button class="btn sm" data-afix="${i}">✎ Correct</button>` : ""}</div>`}</div></div>`).join("")
       || '<p class="mute">Ask about this project: a target (“T14”), the nearest target, which to do first, progress, the survey lines, the reports – or how to do something in the app. Answers come from this phone, even without signal.</p>';
     $("#askv").scrollTop = 1e6;
     $$("#askv [data-ago]").forEach(b => b.onclick = () => goTo("t", b.dataset.ago));
@@ -2045,7 +2091,7 @@ function openAsk() {
     if (ASK.refs && ASK.refs.length && q.length < 120 && /\b(which|what) (publication|paper|journal|article|study|reference|source)\b|\bwho (wrote|said|published)\b|\bauthors?\b|\breferences?\b|\bcitations?\b|\bdoi\b/i.test(q)) {
       ASK.log.push({q, a: ASK.refs.join("\n\n")}); $("#askin").value = ""; return draw(); }
     let r = askLocal(q); const x = Object.assign({q}, r); ASK.log.push(x); $("#askin").value = ""; draw(); if (r.act) setTimeout(r.act, 700);
-    if ((r.send || /^Open a project first/.test(r.a || "")) && navigator.onLine) {                       // not in this phone's data: look it up (a quoted, linked source – nothing made up)
+    if (((r.send && !r.noresearch) || /^Open a project first/.test(r.a || "")) && navigator.onLine) {                       // not in this phone's data: look it up (a quoted, linked source – nothing made up)
       x.a = "Looking it up…"; x.send = false; draw();
       const w = await wikiResearch(q).catch(() => null);
       if (w) { x.a = w; } else { Object.assign(x, r); }
@@ -2058,7 +2104,22 @@ function openAsk() {
 function readApproveLink() { const m = location.hash.match(/^#approve=([A-Za-z0-9_-]+)/); if (!m) return null; history.replaceState(null, "", location.pathname + location.search); return "#approve=" + m[1]; }
 setTimeout(() => { const a = readApproveLink(); if (a) openApprove(a); }, 900);
 window.addEventListener("hashchange", () => { const a = readApproveLink(); if (a) openApprove(a); });
-async function shareRequest() {
+// the administrator's own contacts: a request goes straight to them, already addressed (WhatsApp, SMS or email)
+const ADMIN_CONTACT = {name: "Martin January", wa: "263713811523", email: "martinjanuary@gmail.com"};
+function shareRequest() {
+  const dev = LS.get("devreq", null); if (!dev) return;
+  const text = requestText(dev), A = ADMIN_CONTACT, enc = encodeURIComponent;
+  openSheet(`<h2 style="margin:0 0 6px">Send your request to ${esc(A.name)}</h2>
+    <p class="mute" style="margin-top:0">Tap one – the message is ready and addressed. Just press <b>Send</b> in the app that opens.</p>
+    <a class="btn pri" style="display:flex;align-items:center;justify-content:center;box-sizing:border-box;width:100%;margin-top:6px;text-decoration:none;color:#fff" href="https://wa.me/${A.wa}?text=${enc(text)}" target="_blank" rel="noopener" id="rq-wa">💬 WhatsApp</a>
+    <a class="btn" style="display:flex;align-items:center;justify-content:center;box-sizing:border-box;width:100%;margin-top:8px;text-decoration:none;color:inherit" href="sms:+${A.wa}?body=${enc(text)}" id="rq-sms">✉️ SMS</a>
+    <a class="btn" style="display:flex;align-items:center;justify-content:center;box-sizing:border-box;width:100%;margin-top:8px;text-decoration:none;color:inherit" href="mailto:${A.email}?subject=${enc("Tapeza Field access request – " + dev.name)}&body=${enc(text)}" id="rq-mail">📧 Email</a>
+    <button class="btn" id="rq-other" style="width:100%;margin-top:8px">Other app…</button>
+    <p class="mute" style="font-size:12.5px">Request code <b>${esc(dev.code)}</b>. Your projects appear here once ${esc(A.name.split(" ")[0])} approves.</p>`);
+  ["#rq-wa", "#rq-sms", "#rq-mail"].forEach(id => { const a = $(id); if (a) a.addEventListener("click", () => { dev.sent = nowStamp(); LS.set("devreq", dev); setTimeout(closeSheet, 400); }); });
+  $("#rq-other").onclick = () => shareRequestOther();
+}
+async function shareRequestOther() {
   const dev = LS.get("devreq", null); if (!dev) return;
   const text = requestText(dev);
   try { if (navigator.share) { await navigator.share({title: "Tapeza Field access request", text}); return; } } catch (e) { if (e.name === "AbortError") return; }
@@ -2084,7 +2145,7 @@ function askAccess() {
     <label class="f" for="ar-email">Email</label><input id="ar-email" inputmode="email" placeholder="name@example.com" autocomplete="email">
     <p class="mute" style="font-size:12.5px;margin:4px 0 0">Give a phone number, an email, or both.</p>
     <button class="btn pri" id="ar-go" style="width:100%;margin-top:12px">Send request to the administrator</button>
-    <p class="mute" style="font-size:13px">You choose how to send it (WhatsApp, SMS, email). Your projects appear here once approved.</p>`);
+    <p class="mute" style="font-size:13px">Next you send it to the administrator by WhatsApp, SMS or email – already addressed. Your projects appear here once approved.</p>`);
   $("#ar-go").onclick = async () => {
     const name = $("#ar-name").value.trim(), phone = normPhone($("#ar-phone").value), email = normEmail($("#ar-email").value);
     if (!phone && !email) { toast("Give a phone number or an email"); return; }
@@ -2096,11 +2157,19 @@ function askAccess() {
       const d = {name, contact, phone, email, pub, jwk: await crypto.subtle.exportKey("jwk", kp.privateKey), asked: nowStamp(), file: await devFile(pub), code: await devCode(pub)};
       LS.set("devreq", d); LS.set("syncpw", ""); LS.set("synccode", "");
       if (!settings.name) { settings.name = name; saveSettings(); }
-      closeSheet(); renderSync(); await shareRequest(); askAccess(); checkDevice(false);
+      closeSheet(); renderSync(); setTimeout(shareRequest, 450); checkDevice(false);
     } catch (e) { toast("Could not make the request: " + e.message); }
   };
 }
 setInterval(() => { const d = LS.get("devreq", null); if (d && !d.approved && navigator.onLine && document.visibilityState === "visible") checkDevice(false); }, 60000);
+// requests made with an older version went to whoever the person picked – ask once to send them straight to the administrator
+setTimeout(() => {
+  const d = LS.get("devreq", null);
+  if (!d || d.approved || d.rejected || d.sent || d.resendAsked) return;
+  d.resendAsked = nowStamp(); LS.set("devreq", d);
+  toast("Your access request may not have reached the administrator – send it again in one tap", 6000);
+  shareRequest();
+}, 2500);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && navigator.onLine) checkProjects(false); });
 setInterval(() => { const j = LS.get("join", null); if (j && !j.ok && navigator.onLine && document.visibilityState === "visible") checkProjects(false); }, 60000);
 
@@ -2109,7 +2178,7 @@ function autoLoad(idx) { const v = LS.get("autoload", null); return v === null ?
 async function useList(idx) {
     if (!LS.get("welcomed", "") && (idx.uid || "admin") !== "admin") setTimeout(() => welcome(idx), 900);
     LS.set("dm", idx.dm || []); setTimeout(() => pollChat(false), 1500);
-    LS.set("people", idx.people || []); LS.set("todo", idx.todo || {}); LS.set("listUpdated", idx.updated || ""); LS.set("kb", idx.kb || []); LS.set("lessons", idx.lessons || []);
+    LS.set("people", idx.people || []); LS.set("refused", idx.refused || []); LS.set("todo", idx.todo || {}); LS.set("listUpdated", idx.updated || ""); LS.set("kb", idx.kb || []); LS.set("lessons", idx.lessons || []);
     LS.set("syncuid", idx.uid || "admin");
     LS.set("syncuser", idx.user || "");
     LS.set("inbox", idx.inbox ? Object.assign({uid: idx.uid || "admin"}, idx.inbox) : null); renderUp();
