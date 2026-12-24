@@ -1,7 +1,7 @@
 /* Tapeza Field 1.0 – field companion for Tapeza. Works offline; records stay on the phone until sent. */
 {
 // Tapeza Field – © 2026 Martin January (martinjanuary@gmail.com). All rights reserved.
-const VERSION = "2.9.4";
+const VERSION = "2.9.5";
 document.addEventListener("DOMContentLoaded", () => { const v = document.getElementById("appver"); if (v) v.textContent = VERSION; });
 setTimeout(() => { const v = document.getElementById("appver"); if (v) v.textContent = VERSION; }, 0);
 const $ = s => document.querySelector(s);
@@ -1887,9 +1887,14 @@ async function sendCmd(obj, label, check) {
   const r = await fetch(`https://api.github.com/repos/${c.repo}/contents/${path}`, {method: "PUT",
     headers: {"Authorization": "Bearer " + c.token, "Accept": "application/vnd.github+json"}, body: JSON.stringify({message: label, content: b64(await lockForLaptop(body, c.key))})});
   if (!r.ok) throw new Error(`the inbox refused it (${r.status})`);
-  const L = LS.get("cmds", []); L.unshift({label, at: nowStamp(), check}); LS.set("cmds", L.slice(0, 40));
+  const L = LS.get("cmds", []); L.unshift({label, at: nowStamp(), check, id: path.split("/").pop()}); LS.set("cmds", L.slice(0, 40));
+}
+function cmdResult(x) {                                 // what the laptop reported for this instruction: {ok, why} or null
+  return x.id ? (LS.get("cmdres", []) || []).find(r => r.id === x.id) || null : null;
 }
 function cmdDone(x) {                                   // has the laptop finished it? (seen in the newest list from the laptop)
+  const r = cmdResult(x); if (r) return true;            // done or failed – either way it is no longer waiting
+  if (!x.id && (Date.now() - new Date(String(x.at || "").replace(" ", "T")).getTime()) > 86400000) return true;   // old, before results were reported
   const P = LS.get("people", []), ch = x.check || {};
   if (ch.refused) return (LS.get("refused", []) || []).includes(ch.refused);
   if (ch.name) return P.some(p => p.name === ch.name);
@@ -1943,7 +1948,9 @@ function openAdmin() {
     ${sec("Waiting for your laptop", waiting.length)}
     ${waiting.length ? `<div class="list">${waiting.map(x => `<div class="it"><div class="pill" style="background:#9AA3B2">⏳</div><div class="grow">${esc(x.label)}<div class="mute" style="font-size:12.5px">sent ${esc(x.at.replace("T", " ").slice(5, 16))}</div></div></div>`).join("")}</div>
       <p class="mute" style="font-size:12.5px">Done the next time Tapeza is open on the laptop (or within 5 minutes if it answers in the background).</p>` : '<p class="mute" style="margin:0">Nothing waiting.</p>'}
-    ${done.length ? `<p class="mute" style="font-size:12.5px;margin-top:10px">Done: ${done.map(x => esc(x.label)).join(" · ")}</p>` : ""}`);
+    ${done.filter(x => (cmdResult(x) || {}).ok === false).map(x => `<div class="it"><div class="pill" style="background:#B00020">✗</div><div class="grow">${esc(x.label)}
+      <div style="font-size:12.5px;color:#B00020">Not done on the laptop: ${esc(cmdResult(x).why || "unknown reason")}</div></div></div>`).join("")}
+    ${done.length ? `<p class="mute" style="font-size:12.5px;margin-top:10px">Done: ${done.filter(x => (cmdResult(x) || {}).ok !== false).map(x => esc(x.label) + (x.id || x.check && (x.check.name ? P.some(p => p.name === x.check.name) : false) ? "" : " (not confirmed – send again if needed)")).join(" · ")}</p>` : ""}`);
   $$("#sheetin [data-na]").forEach(r => r.onclick = () => openChat(na[+r.dataset.na].t));
   $("#ad-appr").onclick = () => openApprove(""); $("#ad-inv").onclick = () => openInvite();
   $$("#sheetin [data-ri]").forEach(b => b.onclick = () => { const p = P.find(q => q.uid === b.dataset.ri); if (p) reinvite(p); });
@@ -2238,7 +2245,7 @@ function autoLoad(idx) { const v = LS.get("autoload", null); return v === null ?
 async function useList(idx) {
     if (!LS.get("welcomed", "") && (idx.uid || "admin") !== "admin") setTimeout(() => welcome(idx), 900);
     LS.set("dm", idx.dm || []); setTimeout(() => pollChat(false), 1500);
-    LS.set("people", idx.people || []); LS.set("refused", idx.refused || []); LS.set("reqs", idx.requests || []); LS.set("todo", idx.todo || {}); LS.set("listUpdated", idx.updated || ""); LS.set("kb", idx.kb || []); LS.set("lessons", idx.lessons || []);
+    LS.set("people", idx.people || []); LS.set("refused", idx.refused || []); LS.set("reqs", idx.requests || []); LS.set("cmdres", idx.cmd_results || []); LS.set("todo", idx.todo || {}); LS.set("listUpdated", idx.updated || ""); LS.set("kb", idx.kb || []); LS.set("lessons", idx.lessons || []);
     LS.set("syncuid", idx.uid || "admin");
     LS.set("syncuser", idx.user || "");
     LS.set("inbox", idx.inbox ? Object.assign({uid: idx.uid || "admin"}, idx.inbox) : null); renderUp();
