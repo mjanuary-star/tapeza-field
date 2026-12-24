@@ -1,7 +1,7 @@
 /* Tapeza Field 1.0 – field companion for Tapeza. Works offline; records stay on the phone until sent. */
 {
 // Tapeza Field – © 2026 Martin January (martinjanuary@gmail.com). All rights reserved.
-const VERSION = "2.9.5";
+const VERSION = "2.9.6";
 document.addEventListener("DOMContentLoaded", () => { const v = document.getElementById("appver"); if (v) v.textContent = VERSION; });
 setTimeout(() => { const v = document.getElementById("appver"); if (v) v.textContent = VERSION; }, 0);
 const $ = s => document.querySelector(s);
@@ -1894,7 +1894,8 @@ function cmdResult(x) {                                 // what the laptop repor
 }
 function cmdDone(x) {                                   // has the laptop finished it? (seen in the newest list from the laptop)
   const r = cmdResult(x); if (r) return true;            // done or failed – either way it is no longer waiting
-  if (!x.id && (Date.now() - new Date(String(x.at || "").replace(" ", "T")).getTime()) > 86400000) return true;   // old, before results were reported
+  const sent = new Date(String(x.at || "").replace(" ", "T")).getTime(), lu = new Date(String(LS.get("listUpdated", "") || "").replace(" ", "T")).getTime();
+  if (!x.id && ((Date.now() - sent) > 86400000 || (lu && lu - sent > 15 * 60000))) return true;   // sent before results were reported: the laptop has been through it since
   const P = LS.get("people", []), ch = x.check || {};
   if (ch.refused) return (LS.get("refused", []) || []).includes(ch.refused);
   if (ch.name) return P.some(p => p.name === ch.name);
@@ -1946,7 +1947,7 @@ function openAdmin() {
     ${(todo.field_projects || []).length ? `<div class="list">${todo.field_projects.map(f => `<div class="it"><div class="pill" style="background:#C9A227">F</div><div class="grow"><b>${esc(f.name)}</b><div class="mute" style="font-size:12.5px">from ${esc(f.by || "a phone")}${f.when ? " · " + esc(f.when.replace("T", " ")) : ""}</div></div></div>`).join("")}</div>
       <p class="mute" style="font-size:12.5px">Run them on the laptop: start screen › Run Tapeza on field projects.</p>` : '<p class="mute" style="margin:0">None waiting.</p>'}
     ${sec("Waiting for your laptop", waiting.length)}
-    ${waiting.length ? `<div class="list">${waiting.map(x => `<div class="it"><div class="pill" style="background:#9AA3B2">⏳</div><div class="grow">${esc(x.label)}<div class="mute" style="font-size:12.5px">sent ${esc(x.at.replace("T", " ").slice(5, 16))}</div></div></div>`).join("")}</div>
+    ${waiting.length ? `<div class="list">${waiting.map(x => `<div class="it"><div class="pill" style="background:#9AA3B2">⏳</div><div class="grow">${esc(x.label)}<div class="mute" style="font-size:12.5px">sent ${esc(x.at.replace("T", " ").slice(5, 16))}</div></div><button class="btn sm" data-cx="${esc(x.at + "|" + x.label)}" title="Remove from this list">✕</button></div>`).join("")}</div>
       <p class="mute" style="font-size:12.5px">Done the next time Tapeza is open on the laptop (or within 5 minutes if it answers in the background).</p>` : '<p class="mute" style="margin:0">Nothing waiting.</p>'}
     ${done.filter(x => (cmdResult(x) || {}).ok === false).map(x => `<div class="it"><div class="pill" style="background:#B00020">✗</div><div class="grow">${esc(x.label)}
       <div style="font-size:12.5px;color:#B00020">Not done on the laptop: ${esc(cmdResult(x).why || "unknown reason")}</div></div></div>`).join("")}
@@ -1954,6 +1955,10 @@ function openAdmin() {
   $$("#sheetin [data-na]").forEach(r => r.onclick = () => openChat(na[+r.dataset.na].t));
   $("#ad-appr").onclick = () => openApprove(""); $("#ad-inv").onclick = () => openInvite();
   $$("#sheetin [data-ri]").forEach(b => b.onclick = () => { const p = P.find(q => q.uid === b.dataset.ri); if (p) reinvite(p); });
+  $$("#sheetin [data-cx]").forEach(b => b.onclick = () => {       // drop an item that will never be confirmed
+    if (!confirm("Remove this from the waiting list? (It does not undo anything on the laptop.)")) return;
+    LS.set("cmds", LS.get("cmds", []).filter(x => x.at + "|" + x.label !== b.dataset.cx)); openAdmin();
+  });
   const RQ = openRequests();
   $$("#sheetin [data-rqa]").forEach(b => b.onclick = () => openApprove(RQ[+b.dataset.rqa].raw));
   $$("#sheetin [data-rqr]").forEach(b => b.onclick = () => { const r = parseRequest(RQ[+b.dataset.rqr].raw); if (r) openReject(r); });
